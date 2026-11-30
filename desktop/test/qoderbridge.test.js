@@ -412,6 +412,21 @@ describe('qoderbridge runtime 定位（SDK 包名 / fast-update 版本目录 / �
 		expect(hits).not.toContain(path.join(tmpRoot, 'deleted-version.mjs'));
 	});
 
+	it('日志兜底：0.5.21+ 的 [DaemonLaunch] mode=worker 行（args 为 JSON 数组，反斜杠双写）', () => {
+		const dir = path.join(tmpRoot, 'logs-daemon');
+		fs.mkdirSync(dir, { recursive: true });
+		const runtime = path.join(tmpRoot, 'ver 0.5.21', 'qoder-worker-runtime.obf.mjs');
+		fs.mkdirSync(path.dirname(runtime), { recursive: true });
+		fs.writeFileSync(runtime, 'x');
+		const json = JSON.stringify(runtime);
+		fs.writeFileSync(
+			path.join(dir, 'qoder-agent-sdk.log'),
+			'2026-11-30T14:42:45.705Z [DaemonLaunch] mode=worker command=F:\\Qoder CN\\.qoder-versions\\0.5.21\\Qoder CN.exe '
+				+ 'args=["--import","file:///F:/Qoder%20CN/x.js",' + json + ',"--sdk"]\n',
+		);
+		expect(qb.runtimesFromLogs({ appDirs: ['x'] }, dir)).toEqual([runtime]);
+	});
+
 	it('日志兜底：无日志目录 / 无 runtime 行时返回空数组', () => {
 		expect(qb.runtimesFromLogs({ appDirs: ['x'] }, path.join(tmpRoot, 'absent'))).toEqual([]);
 		const dir = path.join(tmpRoot, 'logs-empty');

@@ -176,6 +176,9 @@ const VERSIONS_DIR = '.qoder-versions';
 /* SDK 日志里 worker runtime 路径的输出格式（路径可能含空格，不能按空白截断）。
  * 两个 SDK 的日志文件名不同，都认（Qoder CN 桌面版实为 qoder-agent-sdk.log）。 */
 const LOG_LINE_RE = /Using asar-unpacked worker runtime: (.+)/g;
+/* 0.5.21+ 不再打印上面那行，改为 DaemonLaunch 行：args 是 JSON 数组，路径里的
+ * 反斜杠是双写的，取到后要 JSON.parse 还原（实测 2026-11-30 日志）。 */
+const LAUNCH_LINE_RE = /\[DaemonLaunch\] mode=worker[^\n]*?"((?:[^"\\\n]|\\.)*qoder-worker-runtime\.obf\.mjs)"/g;
 const LOG_NAMES = ['qoder-agent-sdk.log', 'qoder-cn-agent-sdk.log'];
 
 /* ---------- 桥函数源码（注入 worker ESM 顶层作用域） ----------
@@ -629,6 +632,9 @@ function runtimesFromLogs(client, logRoot) {
 			let text;
 			try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
 			const hits = [...text.matchAll(LOG_LINE_RE)].map((m) => m[1].trim()).filter(Boolean);
+			for (const m of text.matchAll(LAUNCH_LINE_RE)) {
+				try { hits.push(JSON.parse('"' + m[1] + '"')); } catch { /* 非 JSON 转义形状，忽略 */ }
+			}
 			if (hits.length) found.push({ mtimeMs, hits });
 		}
 	};
