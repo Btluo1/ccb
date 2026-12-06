@@ -99,9 +99,12 @@ const BRAND_ICONS = {
 	'qoder-app-cn': 'qoder-app',
 	'qoderwork-intl': 'qoderwork',
 	'qoderwork-cn': 'qoderwork',
+	'qwenwork-cn': 'qwenwork',
 	'codebuddy-cn': 'codebuddy',
 	'wb-intl': 'workbuddy',
 	'wb-cn': 'workbuddy',
+	autoclaw: 'autoclaw',
+	autoclaw2: 'autoclaw2',
 	zcode: 'zcode',
 	cursor: 'cursor',
 	codex: 'codex',
@@ -804,7 +807,7 @@ function getClient(id) {
 }
 
 module.exports = {
-	CLIENTS, detectClients, getClient, APPDATA, HOME,
+	CLIENTS, BRAND_ICONS, detectClients, getClient, APPDATA, HOME,
 	whereCmd, regQueryUserEnv, regQueryExe, regQueryInstallLocation, findExeEverywhere,
 	uninstallEntries, startMenuTargets, findExeDeep, validateCustomPath, resolveCustomExe,
 	appxInfo,

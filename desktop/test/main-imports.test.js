@@ -64,6 +64,24 @@ const GLOBALS = new Set([
 	'decodeURIComponent', 'encodeURIComponent',
 ]);
 
+describe('客户端品牌图标资源完整性', () => {
+	it('AutoClaw 与千问办公均配置真实图标，所有映射都指向有效的 64×64 PNG', () => {
+		const { BRAND_ICONS } = require('../electron/lib/clients');
+		expect(BRAND_ICONS).toMatchObject({
+			autoclaw: 'autoclaw',
+			autoclaw2: 'autoclaw2',
+			'qwenwork-cn': 'qwenwork',
+		});
+		for (const [clientId, icon] of Object.entries(BRAND_ICONS)) {
+			const file = fileURLToPath(new URL(`../renderer/icons/${icon}.png`, import.meta.url));
+			const png = fs.readFileSync(file);
+			expect(png.subarray(1, 4).toString('ascii'), `${clientId} 的图标应为 PNG`).toBe('PNG');
+			expect(png.readUInt32BE(16), `${clientId} 的图标宽度`).toBe(64);
+			expect(png.readUInt32BE(20), `${clientId} 的图标高度`).toBe(64);
+		}
+	});
+});
+
 describe('main.js 导入完整性（防 ReferenceError 回归）', () => {
 	const source = fs.readFileSync(mainPath, 'utf8');
 
