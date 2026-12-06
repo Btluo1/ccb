@@ -41,6 +41,12 @@ describe('打包版脚本派发（script-dispatch）', () => {
 		expect(r.argv).toEqual(['electron.exe', 'qoder-proxy-runner.js', '9183']);
 	});
 
+	it('Kimi 安全存储助手在打包白名单内且保留隔离 profile 参数', () => {
+		const r = parseScriptDispatch(['CCB.exe', '--ccb-script=kimi-secret-helper.js', 'F:\\Temp\\kimi-profile']);
+		expect(r.error).toBeUndefined();
+		expect(r.argv).toEqual(['CCB.exe', 'kimi-secret-helper.js', 'F:\\Temp\\kimi-profile']);
+	});
+
 	it('白名单外的脚本拒绝派发', () => {
 		const r = parseScriptDispatch(['CCB.exe', '--ccb-script=evil.js', 'x']);
 		expect(r.error).toBeTypeOf('string');

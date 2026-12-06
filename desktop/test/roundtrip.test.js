@@ -15,7 +15,7 @@ const { CLIENTS } = require('../electron/lib/clients');
  * 需要断言「产品真实目录」的用例必须读这份模块加载时留下的快照。 */
 const ORIGINAL_CONFIG_DIRS = Object.fromEntries(CLIENTS.map((c) => [c.id, c.configDirs]));
 
-const { applyConfig, rollbackConfig, qoderWorkRow, qoderEncrypt, qoderDecrypt, saveGuiChoice, accountUidsUnder, codexCatalogJson, codexCatalogWithout, codexCatalogIsOursOnly } = writers;
+const { applyConfig, rollbackConfig, qoderWorkRow, qoderEncrypt, qoderDecrypt, saveGuiChoice, accountUidsUnder, codexCatalogJson, codexCatalogWithout, codexCatalogIsOursOnly, setKimiSafeStorage, setAutoClaw2SafeStorage } = writers;
 
 const CFG = {
 	apiKey: 'sk-test-roundtrip-key',
@@ -29,6 +29,27 @@ const CFG = {
  * 绝不触碰用户真实的客户端配置。临时目录在 afterEach 中删除。 */
 const TMP = path.join(os.homedir(), '.ccb-test-tmp');
 const TMP_APP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), '.ccb-test-tmp');
+
+const KIMI_REAL_APP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'kimi-desktop');
+const KIMI_REAL_STORAGE = path.join(KIMI_REAL_APP, 'daimon-storage.json');
+const KIMI_REAL_FILES = [KIMI_REAL_STORAGE, path.join(KIMI_REAL_APP, 'bridge-store', 'token-store.json')];
+try {
+	const shareDir = JSON.parse(fs.readFileSync(KIMI_REAL_STORAGE, 'utf8')).shareDir;
+	if (typeof shareDir === 'string' && path.isAbsolute(shareDir)) {
+		KIMI_REAL_FILES.push(path.join(shareDir, 'daimon', 'byok-providers.json'));
+		KIMI_REAL_FILES.push(path.join(shareDir, 'daimon', 'config.json'));
+	}
+} catch {}
+
+const AUTOCLAW2_REAL_APP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw-official');
+const AUTOCLAW2_REAL_FILES = [];
+try {
+	const pointer = JSON.parse(fs.readFileSync(path.join(AUTOCLAW2_REAL_APP, 'device', 'active-product-account.json'), 'utf8'));
+	if (/^[0-9a-f]{64}$/.test(pointer.accountKey || '')) {
+		const runtime = path.join(AUTOCLAW2_REAL_APP, 'accounts', pointer.accountKey, 'runtime');
+		AUTOCLAW2_REAL_FILES.push(path.join(runtime, 'runtime.sqlite'), path.join(runtime, 'credentials.enc'));
+	}
+} catch {}
 
 function patchClient(id, patch) {
 	const c = CLIENTS.find((x) => x.id === id);
@@ -47,9 +68,15 @@ function cleanTmp() {
 /* 安全护栏：这些是用户真实客户端的配置文件，测试期间必须保持不变。
  * 一旦客户端补丁失效导致写入落到真实路径，afterEach 会立刻失败并暴露问题。 */
 const REAL_FILES = [
+	...KIMI_REAL_FILES,
+	...AUTOCLAW2_REAL_FILES,
 	path.join(os.homedir(), '.zcode', 'v2', 'config.json'),
 	path.join(os.homedir(), '.zcode', 'cli', 'config.json'),
 	path.join(os.homedir(), '.qoderworkcn', '.models', 'default'),
+	path.join(os.homedir(), '.qwenworkcn', '.models', 'default'),
+	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.json'),
+	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.runtime.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw', 'settings.json'),
 	path.join(os.homedir(), '.qoder-cn', 'settings.json'),
 	path.join(os.homedir(), '.codebuddy', 'settings.json'),
 	path.join(os.homedir(), '.codebuddy', 'models.json'),
@@ -73,6 +100,178 @@ function realSnapshot() {
 			return `${f}:absent`;
 		}
 	}).join('|');
+}
+
+const fakeKimiStorage = {
+	isEncryptionAvailable: () => true,
+	encryptString: (value) => Buffer.from(`fake:${Buffer.from(String(value), 'utf8').toString('base64')}`),
+	decryptString: (data) => {
+		const text = Buffer.from(data).toString('utf8');
+		if (!text.startsWith('fake:')) throw new Error('invalid fake ciphertext');
+		return Buffer.from(text.slice(5), 'base64').toString('utf8');
+	},
+};
+
+function kimiEnvelope(value) {
+	return {
+		encryption: 'safeStorage.v1',
+		data: fakeKimiStorage.encryptString(JSON.stringify(value)).toString('base64'),
+	};
+}
+
+function kimiSecret(value) {
+	return {
+		encryption: 'safeStorage.v1',
+		data: fakeKimiStorage.encryptString(value).toString('base64'),
+	};
+}
+
+function seedKimiRoundtrip(options = {}) {
+	const userData = path.join(TMP_APP, 'kimiapp');
+	const shareDir = path.join(TMP, 'kimi-share');
+	const daimon = path.join(shareDir, 'daimon');
+	const userId = 'kimi-fixture-user';
+	const subject = options.mismatch ? 'another-kimi-user' : userId;
+	const jwt = `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.fixture`;
+	const tokenFile = path.join(userData, 'bridge-store', 'token-store.json');
+	const storageFile = path.join(userData, 'daimon-storage.json');
+	const storeFile = path.join(daimon, 'byok-providers.json');
+	const configFile = path.join(daimon, 'config.json');
+	fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+	fs.mkdirSync(daimon, { recursive: true });
+	fs.writeFileSync(storageFile, JSON.stringify({ version: 1, shareDir }, null, 2));
+	fs.writeFileSync(tokenFile, JSON.stringify(kimiEnvelope({
+		origin: 'https://www.kimi.com',
+		tokens: { access_token: jwt, msh_user_id: userId },
+	}), null, 2));
+	const userProvider = {
+		id: 'byok-user', sourceId: 'user-source', displayName: '用户供应商', protocol: 'openai',
+		baseUrl: 'https://user.invalid/v1', credentialRef: 'byok-key-user', credentialVersion: '1', publicHeaders: {},
+	};
+	const userModel = {
+		alias: 'byok-user/keep-me', sourceId: 'user-source', providerId: 'byok-user', model: 'keep-me',
+		displayName: '用户模型', maxContextSize: 64000, capabilities: ['tool_use'], provenance: 'manual',
+	};
+	const store = {
+		v: 3,
+		accounts: {
+			[require('node:crypto').createHash('sha256').update(userId).digest('hex')]: {
+				revision: 'account-1',
+				sources: [{
+					id: 'user-source', kind: 'custom', displayName: '用户来源', revision: 'source-1',
+					discoveryMode: 'manual-models', desired: { providers: [userProvider], models: [userModel] }, routeBindings: {},
+				}],
+				active: { rev: 'active-1', providers: [userProvider], models: [userModel] },
+				blockedAliases: {},
+			},
+		},
+		ownedResources: {
+			providerIds: ['byok-kth-kimi', 'byok-kth-resp', 'byok-user'],
+			modelAliases: ['byok-user/keep-me'],
+			credentialRefs: ['byok-key-user'],
+		},
+		secrets: { 'byok-key-user': kimiSecret('user-secret') },
+	};
+	const config = {
+		agents: { defaults: { model: { provider: 'official', model: 'official' } } },
+		credentials: { official: { apiKey: 'official-secret' }, 'byok-key-user': { apiKey: 'user-secret' } },
+		model: {
+			current: 'official', thinkingLevel: 'high',
+			providers: {
+				official: { type: 'kimi', baseUrl: 'https://official.invalid', credential: 'official' },
+				'byok-user': { type: 'openai', baseUrl: 'https://user.invalid/v1', credential: 'byok-key-user', customHeaders: {} },
+			},
+			models: {
+				official: { provider: 'official', model: 'official', maxContextSize: 1000, capabilities: [] },
+				'byok-user/keep-me': { provider: 'byok-user', model: 'keep-me', maxContextSize: 64000, capabilities: ['tool_use'] },
+			},
+		},
+		ui: { preserve: true },
+	};
+	fs.writeFileSync(storeFile, JSON.stringify(store, null, 2));
+	fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+	return {
+		storageFile, tokenFile, storeFile, configFile,
+		storageText: fs.readFileSync(storageFile, 'utf8'),
+		tokenText: fs.readFileSync(tokenFile, 'utf8'),
+		storeText: fs.readFileSync(storeFile, 'utf8'),
+		configText: fs.readFileSync(configFile, 'utf8'),
+	};
+}
+
+function seedAutoClaw2Roundtrip() {
+	const userData = path.join(TMP_APP, 'autoclaw2app');
+	const accountKey = 'ab'.repeat(32);
+	const runtime = path.join(userData, 'accounts', accountKey, 'runtime');
+	const dbFile = path.join(runtime, 'runtime.sqlite');
+	const credentialsFile = path.join(runtime, 'credentials.enc');
+	const ownerId = 'owner-autoclaw2-fixture';
+	fs.mkdirSync(path.join(userData, 'device'), { recursive: true });
+	fs.mkdirSync(runtime, { recursive: true });
+	fs.writeFileSync(path.join(userData, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: 'fixture' } }));
+	fs.writeFileSync(path.join(userData, 'device', 'active-product-account.json'), JSON.stringify({ schemaVersion: 1, accountKey }));
+	const db = new DatabaseSync(dbFile);
+	db.exec(`
+		CREATE TABLE identity_personal_principals (principal_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+		CREATE TABLE model_connections (
+			owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+			connection_revision TEXT, credential_version TEXT NOT NULL, test_status TEXT NOT NULL,
+			active INTEGER NOT NULL, base_url TEXT, protocol TEXT, route_revision TEXT,
+			pending_provider TEXT, pending_model TEXT, pending_connection_revision TEXT,
+			pending_credential_version TEXT, pending_base_url TEXT, pending_protocol TEXT,
+			pending_route_revision TEXT, kind TEXT NOT NULL DEFAULT 'byok', test_attempt_id TEXT,
+			test_intent TEXT, supports_images INTEGER NOT NULL DEFAULT 0, pending_supports_images INTEGER,
+			context_window INTEGER, max_tokens INTEGER, supports_reasoning INTEGER,
+			reasoning_levels_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+			diagnostic_code TEXT, PRIMARY KEY(owner_id, connection_id)
+		);
+		CREATE UNIQUE INDEX uniq_work_active_model_connection_per_owner
+			ON model_connections(owner_id) WHERE active = 1;
+		CREATE TABLE model_connection_commands (
+			command_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, connection_id TEXT NOT NULL,
+			provider TEXT NOT NULL, model TEXT NOT NULL, connection_revision TEXT,
+			credential_version TEXT NOT NULL, base_url TEXT, protocol TEXT, route_revision TEXT,
+			ack_json TEXT NOT NULL, created_at TEXT NOT NULL
+		);
+		CREATE TABLE model_connection_credential_cleanup (
+			owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, credential_version TEXT NOT NULL,
+			force_delete INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+			PRIMARY KEY(owner_id, connection_id, credential_version)
+		);
+	`);
+	const now = new Date().toISOString();
+	db.prepare('INSERT INTO identity_personal_principals (principal_id, created_at) VALUES (?, ?)').run(ownerId, now);
+	const insert = db.prepare(`INSERT INTO model_connections (
+		owner_id, connection_id, provider, model, connection_revision, credential_version,
+		base_url, protocol, route_revision, test_status, active, kind, supports_images,
+		context_window, max_tokens, supports_reasoning, reasoning_levels_json, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, 0, ?, ?, 0, NULL, ?, ?)`);
+	insert.run(ownerId, 'managed-fixture', 'zwork-managed', 'zai_auto', 'managed-revision', 'managed-credential',
+		null, null, 'managed-route', 1, 'managed', 128000, 32768, now, now);
+	insert.run(ownerId, 'user-byok-fixture', 'custom', 'keep-me', 'user-revision', 'user-credential',
+		'https://user.invalid/v1', 'openai-completions', 'custom-compatible:user-route', 0, 'byok',
+		64000, 8192, now, now);
+	db.close();
+	const userCredentialKey = JSON.stringify([ownerId, 'user-byok-fixture', 'user-credential']);
+	fs.writeFileSync(credentialsFile, fakeKimiStorage.encryptString(JSON.stringify({ [userCredentialKey]: 'user-secret' })));
+	return { userData, dbFile, credentialsFile, ownerId };
+}
+
+function readAutoClaw2(fixture) {
+	const db = new DatabaseSync(fixture.dbFile);
+	try {
+		return {
+			rows: db.prepare('SELECT * FROM model_connections ORDER BY connection_id').all(),
+			commands: db.prepare('SELECT * FROM model_connection_commands ORDER BY command_id').all(),
+			cleanup: db.prepare('SELECT * FROM model_connection_credential_cleanup ORDER BY connection_id').all(),
+		};
+	} finally {
+		db.close();
+	}
+}
+
+function readAutoClaw2Credentials(fixture) {
+	return JSON.parse(fakeKimiStorage.decryptString(fs.readFileSync(fixture.credentialsFile)));
 }
 
 describe('WorkBuddy 配置写入/回滚往返', () => {
@@ -510,6 +709,384 @@ describe('新增写入器端到端写入/回滚（临时目录）', () => {
 		} finally {
 			if (savedBridge === undefined) delete process.env.CCB_QW_BRIDGE;
 			else process.env.CCB_QW_BRIDGE = savedBridge;
+			restore();
+		}
+	});
+
+	it('千问办公：写 agents.db + qwork 默认模型，不触碰 QoderWork customs', async () => {
+		const restore = patchClient('qwenwork-cn', {
+			homeDir: '.ccb-test-tmp/qwen',
+			appDirs: ['.ccb-test-tmp/qwenapp'],
+			exeNames: [],
+		});
+		const savedBridge = process.env.CCB_QWENWORK_BRIDGE;
+		process.env.CCB_QWENWORK_BRIDGE = 'off';
+		try {
+			const root = path.join(TMP, 'qwen');
+			fs.mkdirSync(path.join(root, '.models'), { recursive: true });
+			fs.writeFileSync(
+				path.join(root, '.models', 'default'),
+				JSON.stringify({ key: 'flash', uid: 'uid-qwen', scene: 'qwork', updatedAt: 1 })
+			);
+			const dbFile = path.join(TMP_APP, 'qwenapp', 'data', 'agents.db');
+			fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+			const seed = new DatabaseSync(dbFile);
+			seed.exec(`CREATE TABLE byok_custom_models (
+				key text PRIMARY KEY NOT NULL, legacy_key text, source text DEFAULT 'byok' NOT NULL,
+				display_name text NOT NULL, provider text, type text, url text, style text,
+				model text NOT NULL, format text, is_vl integer, is_reasoning integer,
+				max_input_tokens integer, max_output_tokens integer,
+				encrypted_parameters text DEFAULT '{}', extra_params text DEFAULT '',
+				migrated_from text, created_at integer, updated_at integer)`);
+			seed.exec('CREATE TABLE app_settings (key text PRIMARY KEY NOT NULL, value text NOT NULL, updated_at integer)');
+			seed.prepare('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, 1)').run('modelLevel', JSON.stringify('flash'));
+			seed.prepare('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, 1)').run('theme', JSON.stringify('dark'));
+			seed.close();
+
+			expect((await applyConfig('qwenwork-cn', CFG2)).ok).toBe(true);
+			const db = new DatabaseSync(dbFile, { readOnly: true });
+			const rows = db.prepare('SELECT * FROM byok_custom_models ORDER BY key').all();
+			const settings = db.prepare("SELECT key, value FROM app_settings WHERE key IN ('modelLevel', 'theme') ORDER BY key").all();
+			db.close();
+			expect(settings).toEqual([
+				{ key: 'modelLevel', value: '"ccb/glm-5.3"' },
+				{ key: 'theme', value: '"dark"' },
+			]);
+			expect(rows.map((r) => r.key)).toEqual(['ccb/glm-5.3', 'ccb/kimi-k2']);
+			expect(rows[0].url).toBe('https://code.btluo.com/v1/chat/completions');
+			expect(rows[0].style).toBe('openai');
+			expect(Buffer.from(JSON.parse(rows[0].encrypted_parameters).api_key.value, 'base64').toString('utf8')).toBe(CFG2.apiKey);
+			const def = JSON.parse(fs.readFileSync(path.join(root, '.models', 'default'), 'utf8'));
+			expect(def).toMatchObject({ key: 'ccb/glm-5.3', uid: 'uid-qwen', scene: 'qwork' });
+			expect(fs.existsSync(path.join(root, '.models', 'uid-qwen', 'customs'))).toBe(false);
+
+			expect((await rollbackConfig('qwenwork-cn')).ok).toBe(true);
+			const db2 = new DatabaseSync(dbFile, { readOnly: true });
+			expect(db2.prepare('SELECT COUNT(*) c FROM byok_custom_models').get().c).toBe(0);
+			expect(db2.prepare("SELECT value FROM app_settings WHERE key = 'modelLevel'").get().value).toBe('"flash"');
+			db2.close();
+		} finally {
+			if (savedBridge === undefined) delete process.env.CCB_QWENWORK_BRIDGE;
+			else process.env.CCB_QWENWORK_BRIDGE = savedBridge;
+			restore();
+		}
+	});
+
+	it('千问办公：桥接预检失败时自动恢复数据库和默认模型', async () => {
+		const install = path.join(TMP, 'qwen-install', '2.3.4-test');
+		const asarFile = path.join(install, 'resources', 'app.asar');
+		const restore = patchClient('qwenwork-cn', {
+			homeDir: '.ccb-test-tmp/qwen',
+			appDirs: ['.ccb-test-tmp/qwenapp'],
+			exeNames: [],
+			details: { exePath: path.join(install, 'QwenWorkCN.exe') },
+		});
+		try {
+			const root = path.join(TMP, 'qwen');
+			fs.mkdirSync(path.join(root, '.models'), { recursive: true });
+			const defaultFile = path.join(root, '.models', 'default');
+			const originalDefault = JSON.stringify({ key: 'flash', uid: 'uid-qwen', scene: 'qwork' });
+			fs.writeFileSync(defaultFile, originalDefault);
+			const dbFile = path.join(TMP_APP, 'qwenapp', 'data', 'agents.db');
+			fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+			const seed = new DatabaseSync(dbFile);
+			seed.exec(`CREATE TABLE byok_custom_models (
+				key text PRIMARY KEY NOT NULL, legacy_key text, source text DEFAULT 'byok' NOT NULL,
+				display_name text NOT NULL, provider text, type text, url text, style text,
+				model text NOT NULL, format text, is_vl integer, is_reasoning integer,
+				max_input_tokens integer, max_output_tokens integer,
+				encrypted_parameters text DEFAULT '{}', extra_params text DEFAULT '',
+				migrated_from text, created_at integer, updated_at integer)`);
+			seed.exec('CREATE TABLE app_settings (key text PRIMARY KEY NOT NULL, value text NOT NULL, updated_at integer)');
+			seed.prepare('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, 1)').run('modelLevel', JSON.stringify('flash'));
+			seed.prepare('INSERT INTO byok_custom_models (key, display_name, model) VALUES (?, ?, ?)')
+				.run('user/custom', '用户模型', 'user-model');
+			seed.close();
+			fs.mkdirSync(path.dirname(asarFile), { recursive: true });
+			fs.writeFileSync(asarFile, 'unsupported asar');
+
+			const result = await applyConfig('qwenwork-cn', CFG);
+			expect(result.ok).toBe(false);
+			expect(result.error).toMatch(/本次配置已回滚/);
+			expect(fs.readFileSync(defaultFile, 'utf8')).toBe(originalDefault);
+			expect(fs.readFileSync(asarFile, 'utf8')).toBe('unsupported asar');
+			const db = new DatabaseSync(dbFile, { readOnly: true });
+			expect(db.prepare('SELECT key FROM byok_custom_models').all()).toEqual([{ key: 'user/custom' }]);
+			expect(db.prepare("SELECT value FROM app_settings WHERE key = 'modelLevel'").get().value).toBe('"flash"');
+			db.close();
+		} finally {
+			restore();
+		}
+	});
+
+	it('AutoClaw：同步模型目录与 OpenClaw 配置，保留用户供应商并完整回滚', async () => {
+		const restore = patchClient('autoclaw', {
+			homeDir: '.ccb-test-tmp/autoclaw',
+			appDirs: ['.ccb-test-tmp/autoclawapp'],
+		});
+		try {
+			const root = path.join(TMP, 'autoclaw');
+			const settingsFile = path.join(TMP_APP, 'autoclawapp', 'settings.json');
+			const configFile = path.join(root, 'openclaw.json');
+			const runtimeFile = path.join(root, 'openclaw.runtime.json');
+			fs.mkdirSync(root, { recursive: true });
+			fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+			const settings = {
+				appearance: { theme: 'dark' },
+				models: {
+					primary: { provider: 'zai', model: 'zai_auto', alias: 'Auto' },
+					catalog: [
+						{ provider: 'zai', model: 'zai_auto', alias: 'Auto' },
+						{ provider: 'user-own', model: 'keep-me', isCustom: true },
+					],
+				},
+			};
+			const config = {
+				agents: {
+					defaults: {
+						model: { primary: 'zai/zai_auto' },
+						models: { 'zai/zai_auto': {} },
+					},
+				},
+				models: {
+					providers: {
+						zai: { baseUrl: 'https://official.invalid', apiKey: 'official-key', models: [] },
+						'user-own': { baseUrl: 'https://user.invalid/v1', apiKey: 'user-key', models: [{ id: 'keep-me' }] },
+					},
+				},
+				tools: { fs: { workspaceOnly: true } },
+			};
+			const runtime = { ...config, runtimeMarker: 'preserve-me' };
+			const originals = [settings, config, runtime].map((v) => JSON.stringify(v, null, 2));
+			fs.writeFileSync(settingsFile, originals[0]);
+			fs.writeFileSync(configFile, originals[1]);
+			fs.writeFileSync(runtimeFile, originals[2]);
+
+			expect((await applyConfig('autoclaw', CFG2)).ok).toBe(true);
+			const writtenSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+			expect(writtenSettings.appearance.theme).toBe('dark');
+			expect(writtenSettings.models.primary).toMatchObject({
+				provider: 'ccb', model: 'glm-5.3', alias: 'CCB · glm-5.3', isCustom: true,
+				baseUrl: CFG2.apiBase, apiKey: CFG2.apiKey,
+			});
+			expect(writtenSettings.models.catalog.find((m) => m.provider === 'user-own')).toBeTruthy();
+			const ccbCatalog = writtenSettings.models.catalog.filter((m) => m.provider === 'ccb');
+			expect(ccbCatalog.map((m) => m.model)).toEqual(['glm-5.3', 'kimi-k2']);
+			expect(ccbCatalog.every((m) => m.isCustom && m.api === 'openai-completions')).toBe(true);
+
+			const writtenConfig = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+			expect(writtenConfig.models.providers['user-own']).toBeTruthy();
+			expect(writtenConfig.models.providers.ccb).toMatchObject({
+				baseUrl: CFG2.apiBase, apiKey: CFG2.apiKey, api: 'openai-completions',
+			});
+			expect(writtenConfig.models.providers.ccb.models.map((m) => m.id)).toEqual(CFG2.models);
+			expect(writtenConfig.agents.defaults.model.primary).toBe('ccb/glm-5.3');
+			expect(writtenConfig.agents.defaults.models['ccb/glm-5.3']).toEqual({});
+			expect(writtenConfig.tools.fs.workspaceOnly).toBe(true);
+			const writtenRuntime = JSON.parse(fs.readFileSync(runtimeFile, 'utf8'));
+			expect(writtenRuntime.runtimeMarker).toBe('preserve-me');
+			expect(writtenRuntime.models.providers.ccb.apiKey).toBe(CFG2.apiKey);
+
+			const files = [settingsFile, configFile, runtimeFile];
+			const firstApply = files.map((f) => fs.readFileSync(f, 'utf8'));
+			expect((await applyConfig('autoclaw', CFG2)).ok).toBe(true);
+			expect(files.map((f) => fs.readFileSync(f, 'utf8'))).toEqual(firstApply);
+			expect(files.map((f) => fs.readFileSync(f + '.bak', 'utf8'))).toEqual(originals);
+
+			expect((await rollbackConfig('autoclaw')).ok).toBe(true);
+			expect(files.map((f) => fs.readFileSync(f, 'utf8'))).toEqual(originals);
+		} finally {
+			restore();
+		}
+	});
+
+	it('AutoClaw2：原生 SQLite BYOK 保留用户连接，重复写入幂等并可完整回滚', async () => {
+		const restore = patchClient('autoclaw2', { appDirs: ['.ccb-test-tmp/autoclaw2app'] });
+		setAutoClaw2SafeStorage(fakeKimiStorage);
+		try {
+			const fixture = seedAutoClaw2Roundtrip();
+			expect(path.resolve(fixture.userData)).not.toBe(path.resolve(AUTOCLAW2_REAL_APP));
+			const originalDb = fs.readFileSync(fixture.dbFile);
+			const originalCredentials = fs.readFileSync(fixture.credentialsFile);
+			expect((await applyConfig('autoclaw2', CFG2)).ok).toBe(true);
+			const first = readAutoClaw2(fixture);
+			const ccbRows = first.rows.filter((row) => CFG2.models.includes(row.model));
+			expect(ccbRows).toHaveLength(CFG2.models.length);
+			for (const row of ccbRows) {
+				expect(row.provider).toBe('custom');
+				expect(row.kind).toBe('byok');
+				expect(row.protocol).toBe('openai-completions');
+				expect(row.base_url).toBe(CFG2.apiBase);
+				expect(row.route_revision).toMatch(/^custom-compatible:[0-9a-f]{64}$/);
+				expect(row.test_status).toBe('succeeded');
+				expect(row.pending_credential_version).toBeNull();
+				expect(row.pending_route_revision).toBeNull();
+			}
+			const active = first.rows.filter((row) => row.active === 1);
+			expect(active).toHaveLength(1);
+			expect(active[0].model).toBe(CFG2.defaultModel);
+			expect(first.rows.find((row) => row.connection_id === 'managed-fixture')).toBeTruthy();
+			expect(first.rows.find((row) => row.connection_id === 'user-byok-fixture').model).toBe('keep-me');
+			const credentials = readAutoClaw2Credentials(fixture);
+			for (const row of ccbRows) {
+				const key = JSON.stringify([fixture.ownerId, row.connection_id, row.credential_version]);
+				expect(credentials[key]).toBe(CFG2.apiKey);
+			}
+			expect(Object.values(credentials)).toContain('user-secret');
+			expect(first.commands.filter((row) => row.provider === 'custom')).toHaveLength(CFG2.models.length);
+			const firstBackup = fs.readFileSync(fixture.dbFile + '.ccb.bak');
+			const firstCredentials = fs.readFileSync(fixture.credentialsFile);
+
+			expect((await applyConfig('autoclaw2', CFG2)).ok).toBe(true);
+			const second = readAutoClaw2(fixture);
+			expect(second.rows).toEqual(first.rows);
+			expect(second.commands).toEqual(first.commands);
+			expect(fs.readFileSync(fixture.credentialsFile).equals(firstCredentials)).toBe(true);
+			expect(fs.readFileSync(fixture.dbFile + '.ccb.bak').equals(firstBackup)).toBe(true);
+
+			expect((await rollbackConfig('autoclaw2')).ok).toBe(true);
+			expect(fs.readFileSync(fixture.dbFile).equals(originalDb)).toBe(true);
+			expect(fs.readFileSync(fixture.credentialsFile).equals(originalCredentials)).toBe(true);
+		} finally {
+			setAutoClaw2SafeStorage(null);
+			restore();
+		}
+	});
+
+	it('AutoClaw2：数据库写入失败时同时恢复本轮凭据和数据库', async () => {
+		const restore = patchClient('autoclaw2', { appDirs: ['.ccb-test-tmp/autoclaw2app'] });
+		setAutoClaw2SafeStorage(fakeKimiStorage);
+		try {
+			const fixture = seedAutoClaw2Roundtrip();
+			const db = new DatabaseSync(fixture.dbFile);
+			db.exec(`CREATE TRIGGER reject_ccb BEFORE INSERT ON model_connections
+				WHEN NEW.provider = 'custom' BEGIN SELECT RAISE(ABORT, 'fixture reject'); END;`);
+			db.close();
+			const originalDb = fs.readFileSync(fixture.dbFile);
+			const originalCredentials = fs.readFileSync(fixture.credentialsFile);
+			const result = await applyConfig('autoclaw2', CFG2);
+			expect(result.ok).toBe(false);
+			expect(result.error).toContain('fixture reject');
+			expect(fs.readFileSync(fixture.dbFile).equals(originalDb)).toBe(true);
+			expect(fs.readFileSync(fixture.credentialsFile).equals(originalCredentials)).toBe(true);
+			expect(readAutoClaw2(fixture).rows).toHaveLength(2);
+		} finally {
+			setAutoClaw2SafeStorage(null);
+			restore();
+		}
+	});
+
+	it('Kimi：原生 BYOK 保留用户来源，重复写入不重复并可完整回滚', async () => {
+		const restore = patchClient('kimi', { appDirs: ['.ccb-test-tmp/kimiapp'] });
+		setKimiSafeStorage(fakeKimiStorage);
+		try {
+			const fixture = seedKimiRoundtrip();
+			const nativeBackup = fixture.configFile + '.bak';
+			fs.writeFileSync(nativeBackup, 'native-kimi-backup');
+			const first = await applyConfig('kimi', CFG);
+			expect(first.ok, first.error).toBe(true);
+			expect(first.warning).toContain('原生配置已写入');
+			expect(first.log.join('\n')).not.toContain('请在模型选择器中重新选择');
+			let store = JSON.parse(fs.readFileSync(fixture.storeFile, 'utf8'));
+			let account = Object.values(store.accounts)[0];
+			expect(account.sources).toHaveLength(2);
+			expect(account.active.providers.map((p) => p.id)).toEqual(['byok-user']);
+			expect(account.pending.applyState).toBe('written');
+			const source = account.sources.find((s) => s.id === 'ccb');
+			expect(source.kind).toBe('custom');
+			expect(source.discoveryMode).toBe('manual-models');
+			expect(source.desired.models.map((m) => m.model)).toEqual(CFG.models);
+			expect(source.desired.models.every((m) => m.capabilities.includes('tool_use'))).toBe(true);
+			const provider = source.desired.providers[0];
+			expect(provider.protocol).toBe('openai');
+			expect(provider.baseUrl).toBe(CFG.apiBase);
+			expect(store.secrets[provider.credentialRef].encryption).toBe('safeStorage.v1');
+			expect(JSON.stringify(store)).not.toContain(CFG.apiKey);
+			expect(account.pending.providers.some((p) => p.id === 'byok-user')).toBe(true);
+
+			let config = JSON.parse(fs.readFileSync(fixture.configFile, 'utf8'));
+			expect(config.ui).toEqual({ preserve: true });
+			expect(config.model.providers['byok-user']).toBeTruthy();
+			expect(config.model.providers[provider.id]).toMatchObject({
+				type: 'openai', baseUrl: CFG.apiBase, credential: provider.credentialRef,
+			});
+			expect(config.credentials[provider.credentialRef].apiKey).toBe(CFG.apiKey);
+			expect(config.model.current).toBe(`${provider.id}/${CFG.defaultModel}`);
+			expect(config.byokSnapshotRev).toBe(account.pending.rev);
+
+			expect((await applyConfig('kimi', CFG)).ok).toBe(true);
+			store = JSON.parse(fs.readFileSync(fixture.storeFile, 'utf8'));
+			account = Object.values(store.accounts)[0];
+			expect(account.sources.filter((s) => s.id === 'ccb')).toHaveLength(1);
+			expect(account.pending.providers.filter((p) => p.id.startsWith('byok-ccb-'))).toHaveLength(1);
+			expect(account.pending.models.filter((m) => m.sourceId === 'ccb')).toHaveLength(CFG.models.length);
+			expect(fs.readFileSync(fixture.storeFile + '.ccb.bak', 'utf8')).toBe(fixture.storeText);
+			expect(fs.readFileSync(fixture.configFile + '.ccb.bak', 'utf8')).toBe(fixture.configText);
+			expect(fs.readFileSync(nativeBackup, 'utf8')).toBe('native-kimi-backup');
+
+			expect((await rollbackConfig('kimi')).ok).toBe(true);
+			expect(fs.readFileSync(fixture.storeFile, 'utf8')).toBe(fixture.storeText);
+			expect(fs.readFileSync(fixture.configFile, 'utf8')).toBe(fixture.configText);
+			expect(fs.readFileSync(fixture.storageFile, 'utf8')).toBe(fixture.storageText);
+			expect(fs.readFileSync(fixture.tokenFile, 'utf8')).toBe(fixture.tokenText);
+		} finally {
+			setKimiSafeStorage(null);
+			restore();
+		}
+	});
+
+	it('Kimi：没有 CCB 备份时只清理 CCB，保留用户 BYOK', async () => {
+		const restore = patchClient('kimi', { appDirs: ['.ccb-test-tmp/kimiapp'] });
+		setKimiSafeStorage(fakeKimiStorage);
+		try {
+			const fixture = seedKimiRoundtrip();
+			expect((await applyConfig('kimi', CFG)).ok).toBe(true);
+			fs.rmSync(fixture.storeFile + '.ccb.bak');
+			fs.rmSync(fixture.configFile + '.ccb.bak');
+			const result = await rollbackConfig('kimi');
+			expect(result.ok, result.error).toBe(true);
+			const storeText = fs.readFileSync(fixture.storeFile, 'utf8');
+			const configText = fs.readFileSync(fixture.configFile, 'utf8');
+			expect(storeText).not.toContain('byok-ccb-');
+			expect(configText).not.toContain('byok-ccb-');
+			const store = JSON.parse(storeText);
+			const config = JSON.parse(configText);
+			const account = Object.values(store.accounts)[0];
+			expect(account.sources.map((s) => s.id)).toEqual(['user-source']);
+			expect(account.active.models.map((m) => m.alias)).toEqual(['byok-user/keep-me']);
+			expect(config.model.providers['byok-user']).toBeTruthy();
+			expect(config.model.models['byok-user/keep-me']).toBeTruthy();
+			expect(config.credentials['byok-key-user'].apiKey).toBe('user-secret');
+			expect(config.ui).toEqual({ preserve: true });
+		} finally {
+			setKimiSafeStorage(null);
+			restore();
+		}
+	});
+
+	it('Kimi：损坏 JSON 或登录身份不一致时拒绝覆盖', async () => {
+		const restore = patchClient('kimi', { appDirs: ['.ccb-test-tmp/kimiapp'] });
+		setKimiSafeStorage(fakeKimiStorage);
+		try {
+			let fixture = seedKimiRoundtrip();
+			fs.writeFileSync(fixture.storeFile, '{broken');
+			let result = await applyConfig('kimi', CFG);
+			expect(result.ok).toBe(false);
+			expect(result.error).toMatch(/解析失败/);
+			expect(fs.readFileSync(fixture.storeFile, 'utf8')).toBe('{broken');
+			expect(fs.readFileSync(fixture.configFile, 'utf8')).toBe(fixture.configText);
+			expect(fs.existsSync(fixture.storeFile + '.ccb.bak')).toBe(false);
+
+			cleanTmp();
+			fixture = seedKimiRoundtrip({ mismatch: true });
+			result = await applyConfig('kimi', CFG);
+			expect(result.ok).toBe(false);
+			expect(result.error).toMatch(/登录身份校验失败/);
+			expect(fs.readFileSync(fixture.storeFile, 'utf8')).toBe(fixture.storeText);
+			expect(fs.readFileSync(fixture.configFile, 'utf8')).toBe(fixture.configText);
+			expect(fs.readFileSync(fixture.tokenFile, 'utf8')).toBe(fixture.tokenText);
+		} finally {
+			setKimiSafeStorage(null);
 			restore();
 		}
 	});

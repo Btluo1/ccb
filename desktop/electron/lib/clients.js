@@ -22,7 +22,7 @@ const APP_PATH_ROOTS = [
 ];
 
 /**
- * 支持的客户端清单（14 项，全部为**桌面客户端**）
+ * 支持的客户端清单（17 项，全部为**桌面客户端**）
  *
  * 产品定位：一键配置面向桌面客户端，不含 CLI 工具（Codex CLI 不配置——它属于终端工具，
  * 但同名产品的 Codex 桌面版（MSIX 包 OpenAI.Codex，开始菜单显示为 ChatGPT）在清单内；
@@ -32,7 +32,9 @@ const APP_PATH_ROOTS = [
  * 字段说明：
  *   appDirs    —— %APPDATA% 下的用户数据目录名（VS Code 分支 / Electron 应用的 userData）
  *   exeNames   —— 可执行文件名，用于进程守卫、注册表 App Paths 探测与启动
+ *   launcherExe —— 多版本安装根目录的启动器文件名（优先于具体旧版本 exe 启动）
  *   homeDir    —— 用户主目录下的产品数据目录（~/.trae、~/.qoder 等），部分产品把配置放这里
+ *   requireExe —— 共享数据目录不能作为安装依据，必须同时找到本代客户端 exe
  *   cli        —— 命令行程序名（where 探测）
  *   configDirs —— 需要逐目录检查 models.json 的配置目录（WorkBuddy / CodeBuddy 系）
  *   appx       —— MSIX 应用包（{ name, subdir, exe }）：安装路径不在 App Paths /
@@ -55,6 +57,10 @@ const APP_PATH_ROOTS = [
  *     （CN 版产品配置 cliConfigDirectoryName=".qoder-cn"），因此两者的自定义模型走同一份
  *     settings.json / .models 缓存；桌面版的模型列表来自内置 qodercli 的模型目录
  *
+ *   - Kimi 桌面客户端：3.2.31 起使用原生 BYOK custom/manual-models 通道；
+ *     旧版第三方网关 DNS 限制与 kimiproxy 方案不再作为配置路径。
+ *     当前默认模型仍可能被 KimiWork 官方模型同步调整，启动后需以模型选择器为准。
+ *
  * 已下架（无法一键写入，不列入支持清单）：
  *   - Codex CLI（@openai/codex 终端工具）：属于 CLI，不在「桌面客户端」定位内
  *     （它读的是同一份 ~/.codex/config.toml，一键配置写入后终端侧同样可用，
@@ -66,10 +72,6 @@ const APP_PATH_ROOTS = [
  *   - Kiro：逐 bundle 取证确认没有任何 BYOK 通道——扩展未注册语言模型提供方，
  *     不读 ANTHROPIC_BASE_URL 等环境变量，请求走私有协议 runtime.{region}.kiro.dev，
  *     普通 OpenAI/Anthropic 兼容中转无法对接。
- *   - Kimi 桌面客户端：daimon 内核对「第三方网关 BYOK」有 DNS 内网 IP 硬开关
- *     （公网不可能通过，自定义模型永不进选择器），且 KimiWorkModelService 会用服务端
- *     下发配置覆盖本地写入；MITM 代理方案（kimiproxy，2026-09-30）实测也拦不到流量，
- *     两条路都走不通，整体下架。
  *   - Qoder 独立桌面 App（国际版，com.qoder.app.stable）：它的 BYOK（界面叫「个人模型」）
  *     只允许从内置 Qoder Runtime 目录里挑 Provider，且 Provider 必须「只有一个 api_key
  *     字段」；其 byok_model_profiles 表没有 endpoint_url / configuration_kind 字段
@@ -212,6 +214,14 @@ const CLIENTS = [
 		homeDir: '.qoderworkcn',
 	},
 	{
+		id: 'qwenwork-cn', name: '千问办公', variant: '中国版', vendor: '阿里巴巴', site: 'qwen.com',
+		glyph: '千', accent: '#7c3aed', mode: 'auto', writer: 'qwenwork', provider: 'openai',
+		appDirs: ['QwenWorkCN'],
+		exeNames: ['QwenWorkCN.exe'],
+		launcherExe: 'Launcher.exe',
+		homeDir: '.qwenworkcn',
+	},
+	{
 		id: 'codebuddy-cn', name: 'CodeBuddy', variant: '中国版', vendor: '腾讯', site: 'copilot.tencent.com',
 		glyph: 'CB', accent: '#0ea5e9', mode: 'auto', writer: 'codebuddy', provider: 'codebuddy',
 		appDirs: ['CodeBuddy CN'],
@@ -236,6 +246,30 @@ const CLIENTS = [
 		exeNames: ['WorkBuddy.exe'],
 		homeDir: '.workbuddy',
 		configDirs: [path.join(HOME, '.workbuddy')],
+	},
+	{
+		/* OpenClaw 版使用 JSON 配置；官方 2.x 使用独立目录和 SQLite，不能混用写入器。 */
+		id: 'autoclaw', name: 'AutoClaw', variant: 'OpenClaw 版', vendor: '智谱', site: 'zhipuai.cn',
+		glyph: 'A', accent: '#7c3aed', mode: 'auto', writer: 'autoclaw', provider: 'openai',
+		appDirs: ['AutoClaw'],
+		exeNames: ['AutoClaw.exe'],
+		homeDir: '.openclaw-autoclaw',
+		requireExe: true,
+	},
+	{
+		id: 'autoclaw2', name: 'AutoClaw', variant: '官方版 2.x', vendor: '智谱', site: 'zhipuai.cn',
+		glyph: 'A', accent: '#f97316', mode: 'auto', writer: 'autoclaw2', provider: 'openai',
+		appDirs: ['AutoClaw-official'],
+		exeNames: ['AutoClaw2.exe'],
+		requireExe: true,
+	},
+	{
+		id: 'kimi', name: 'Kimi', variant: '桌面版', vendor: '月之暗面', site: 'kimi.com',
+		glyph: 'K', accent: '#111827', mode: 'auto', writer: 'kimi', provider: 'openai',
+		trayApp: true,
+		appDirs: ['kimi-desktop'],
+		exeNames: ['Kimi.exe'],
+		requireExe: true,
 	},
 	{
 		id: 'zcode', name: 'ZCode', variant: '', vendor: '智谱', site: 'z.ai',
@@ -300,7 +334,7 @@ function regQueryUserEnv(name) {
 }
 
 /* 注册表 App Paths：覆盖任意盘符的自定义安装位置。
- * 查询结果带缓存（与 appxCache 同语义）：一次全量扫描要按 14 个客户端 × 候选 exe
+ * 查询结果带缓存（与 appxCache 同语义）：一次全量扫描要按 17 个客户端 × 候选 exe
  * × 3 个注册表根逐个 spawnSync，主进程同步阻塞可达数秒；一键配置一次流程里
  * detectClients 要跑三遍（检测 / 写入前 / 启动前），缓存后第二三遍几乎零开销。
  * 「重新检测」传 fresh:true 清缓存，刚装好的应用仍能被发现。 */
@@ -729,6 +763,19 @@ function detectOne(c, customPaths) {
 		}
 	}
 
+	if (c.launcherExe && result.details.exePath) {
+		const versionedExe = result.details.exePath;
+		const installRoot = path.dirname(path.dirname(versionedExe));
+		const launcher = path.join(installRoot, c.launcherExe);
+		if (exists(path.join(installRoot, 'updater.cfg')) && exists(launcher)) {
+			result.details.versionedExePath = versionedExe;
+			result.details.exePath = launcher;
+		}
+	}
+
+	if (c.requireExe && !result.details.exePath && !(result.details.apps || []).some((a) => a.exe)) {
+		result.installed = false;
+	}
 	return result;
 }
 

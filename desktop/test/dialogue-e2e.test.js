@@ -18,13 +18,14 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
  *     → POST /v1/chat/completions（真实发起一次对话；Codex 桌面版按新版 core 走 Responses API → /v1/responses）
  *     → 断言鉴权、模型、回复全部正确
  *
- * 覆盖全部 8 个文件型写入器（traeui 系除外：它必须 CDP 驱动真实客户端 UI，
+ * 覆盖全部 12 个文件型写入器（traeui 系除外：它必须 CDP 驱动真实客户端 UI，
  * 且要求已登录 Trae 账号，无法离线自动化——其可离线部分由 traeui.test.js 覆盖）。
  * qoder 写入器（Qoder IDE 国际版/中国版）此前没有任何端到端覆盖，在此一并补齐。
  */
 
 const require = createRequire(import.meta.url);
-const { applyConfig } = require('../electron/lib/writers');
+const writers = require('../electron/lib/writers');
+const { applyConfig, setKimiSafeStorage, setAutoClaw2SafeStorage } = writers;
 const { CLIENTS } = require('../electron/lib/clients');
 const vscdb = require('../electron/lib/vscdb');
 
@@ -35,6 +36,27 @@ const TMP_APP = path.join(
 	process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
 	'.ccb-test-tmp-e2e'
 );
+
+const KIMI_REAL_APP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'kimi-desktop');
+const KIMI_REAL_STORAGE = path.join(KIMI_REAL_APP, 'daimon-storage.json');
+const KIMI_REAL_FILES = [KIMI_REAL_STORAGE, path.join(KIMI_REAL_APP, 'bridge-store', 'token-store.json')];
+try {
+	const shareDir = JSON.parse(fs.readFileSync(KIMI_REAL_STORAGE, 'utf8')).shareDir;
+	if (typeof shareDir === 'string' && path.isAbsolute(shareDir)) {
+		KIMI_REAL_FILES.push(path.join(shareDir, 'daimon', 'byok-providers.json'));
+		KIMI_REAL_FILES.push(path.join(shareDir, 'daimon', 'config.json'));
+	}
+} catch {}
+
+const AUTOCLAW2_REAL_APP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw-official');
+const AUTOCLAW2_REAL_FILES = [];
+try {
+	const pointer = JSON.parse(fs.readFileSync(path.join(AUTOCLAW2_REAL_APP, 'device', 'active-product-account.json'), 'utf8'));
+	if (/^[0-9a-f]{64}$/.test(pointer.accountKey || '')) {
+		const runtime = path.join(AUTOCLAW2_REAL_APP, 'accounts', pointer.accountKey, 'runtime');
+		AUTOCLAW2_REAL_FILES.push(path.join(runtime, 'runtime.sqlite'), path.join(runtime, 'credentials.enc'));
+	}
+} catch {}
 
 const CURSOR_BLOB_KEY =
 	'src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser';
@@ -122,11 +144,17 @@ function patchClient(id, patch) {
 
 /* 安全护栏：用户真实客户端配置在测试期间必须保持不变 */
 const REAL_FILES = [
+	...KIMI_REAL_FILES,
+	...AUTOCLAW2_REAL_FILES,
 	path.join(os.homedir(), '.zcode', 'v2', 'config.json'),
 	path.join(os.homedir(), '.zcode', 'cli', 'config.json'),
 	path.join(os.homedir(), '.qoder', 'settings.json'),
 	path.join(os.homedir(), '.qoder-cn', 'settings.json'),
 	path.join(os.homedir(), '.qoderworkcn', '.models', 'default'),
+	path.join(os.homedir(), '.qwenworkcn', '.models', 'default'),
+	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.json'),
+	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.runtime.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw', 'settings.json'),
 	path.join(os.homedir(), '.codebuddy', 'models.json'),
 	path.join(os.homedir(), '.codebuddy', 'settings.json'),
 	path.join(os.homedir(), '.workbuddy', 'models.json'),
@@ -153,6 +181,23 @@ function cfg() {
 		anthropicBase: `http://127.0.0.1:${port}`,
 		models: ['glm-5.3', 'kimi-k2'],
 		defaultModel: 'glm-5.3',
+	};
+}
+
+const fakeKimiStorage = {
+	isEncryptionAvailable: () => true,
+	encryptString: (value) => Buffer.from(`fake:${Buffer.from(String(value), 'utf8').toString('base64')}`),
+	decryptString: (data) => {
+		const text = Buffer.from(data).toString('utf8');
+		if (!text.startsWith('fake:')) throw new Error('invalid fake ciphertext');
+		return Buffer.from(text.slice(5), 'base64').toString('utf8');
+	},
+};
+
+function kimiEnvelope(value) {
+	return {
+		encryption: 'safeStorage.v1',
+		data: fakeKimiStorage.encryptString(JSON.stringify(value)).toString('base64'),
 	};
 }
 
@@ -201,6 +246,47 @@ const READERS = {
 			endpoint: row.url,
 			apiKey: Buffer.from(JSON.parse(row.encrypted_parameters).api_key.value, 'base64').toString('utf8'),
 			model: 'glm-5.3',
+		};
+	},
+	'qwenwork-cn': () => {
+		const db = new DatabaseSync(path.join(TMP_APP, 'qwenapp', 'data', 'agents.db'), { readOnly: true });
+		const row = db.prepare("SELECT url, encrypted_parameters FROM byok_custom_models WHERE key = 'ccb/glm-5.3'").get();
+		db.close();
+		return {
+			endpoint: row.url,
+			apiKey: Buffer.from(JSON.parse(row.encrypted_parameters).api_key.value, 'base64').toString('utf8'),
+			model: 'glm-5.3',
+		};
+	},
+	autoclaw: () => {
+		const config = JSON.parse(fs.readFileSync(path.join(TMP, 'autoclaw', 'openclaw.json'), 'utf8'));
+		const provider = config.models.providers.ccb;
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: provider.apiKey,
+			model: config.agents.defaults.model.primary.replace(/^ccb\//, ''),
+		};
+	},
+	autoclaw2: () => {
+		const runtime = path.join(TMP_APP, 'autoclaw2app', 'accounts', 'cd'.repeat(32), 'runtime');
+		const db = new DatabaseSync(path.join(runtime, 'runtime.sqlite'));
+		const row = db.prepare("SELECT * FROM model_connections WHERE active = 1").get();
+		db.close();
+		const credentials = JSON.parse(fakeKimiStorage.decryptString(fs.readFileSync(path.join(runtime, 'credentials.enc'))));
+		return {
+			endpoint: row.base_url + '/chat/completions',
+			apiKey: credentials[JSON.stringify([row.owner_id, row.connection_id, row.credential_version])],
+			model: row.model,
+		};
+	},
+	kimi: () => {
+		const config = JSON.parse(fs.readFileSync(path.join(TMP, 'kimi-share', 'daimon', 'config.json'), 'utf8'));
+		const selected = config.model.models[config.model.current];
+		const provider = config.model.providers[selected.provider];
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: config.credentials[provider.credential].apiKey,
+			model: selected.model,
 		};
 	},
 	/* Cursor：state.vscdb 的 blob（openAIBaseUrl 须带 /v1）+ 明文 Key 位 */
@@ -298,6 +384,100 @@ function seedClient(id) {
 			migrated_from text, created_at integer, updated_at integer)`);
 		seed.close();
 	}
+	if (id === 'qwenwork-cn') {
+		fs.mkdirSync(path.join(TMP, 'qwen', '.models'), { recursive: true });
+		fs.writeFileSync(path.join(TMP, 'qwen', '.models', 'default'),
+			JSON.stringify({ key: 'flash', uid: 'uid-qwen', scene: 'qwork' }));
+		const dbFile = path.join(TMP_APP, 'qwenapp', 'data', 'agents.db');
+		fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+		const seed = new DatabaseSync(dbFile);
+		seed.exec(`CREATE TABLE byok_custom_models (
+			key text PRIMARY KEY NOT NULL, legacy_key text, source text DEFAULT 'byok' NOT NULL,
+			display_name text NOT NULL, provider text, type text, url text, style text,
+			model text NOT NULL, format text, is_vl integer, is_reasoning integer,
+			max_input_tokens integer, max_output_tokens integer,
+			encrypted_parameters text DEFAULT '{}', extra_params text DEFAULT '',
+			migrated_from text, created_at integer, updated_at integer)`);
+		seed.exec('CREATE TABLE app_settings (key text PRIMARY KEY NOT NULL, value text NOT NULL, updated_at integer)');
+		seed.close();
+	}
+	if (id === 'autoclaw') {
+		fs.mkdirSync(path.join(TMP, 'autoclaw'), { recursive: true });
+		fs.mkdirSync(path.join(TMP_APP, 'autoclawapp'), { recursive: true });
+		fs.writeFileSync(path.join(TMP_APP, 'autoclawapp', 'settings.json'), JSON.stringify({
+			models: { primary: { provider: 'zai', model: 'zai_auto' }, catalog: [] },
+		}));
+		fs.writeFileSync(path.join(TMP, 'autoclaw', 'openclaw.json'), JSON.stringify({
+			agents: { defaults: { model: { primary: 'zai/zai_auto' } } },
+			models: { providers: {} },
+		}));
+	}
+	if (id === 'autoclaw2') {
+		const userData = path.join(TMP_APP, 'autoclaw2app');
+		const runtime = path.join(userData, 'accounts', 'cd'.repeat(32), 'runtime');
+		fs.mkdirSync(path.join(userData, 'device'), { recursive: true });
+		fs.mkdirSync(runtime, { recursive: true });
+		fs.writeFileSync(path.join(userData, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: 'fixture' } }));
+		fs.writeFileSync(path.join(userData, 'device', 'active-product-account.json'),
+			JSON.stringify({ schemaVersion: 1, accountKey: 'cd'.repeat(32) }));
+		const db = new DatabaseSync(path.join(runtime, 'runtime.sqlite'));
+		db.exec(`
+			CREATE TABLE identity_personal_principals (principal_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+			INSERT INTO identity_personal_principals VALUES ('owner-autoclaw2-e2e', '2026-01-01T00:00:00.000Z');
+			CREATE TABLE model_connections (
+				owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+				connection_revision TEXT, credential_version TEXT NOT NULL, test_status TEXT NOT NULL,
+				active INTEGER NOT NULL, base_url TEXT, protocol TEXT, route_revision TEXT,
+				pending_provider TEXT, pending_model TEXT, pending_connection_revision TEXT,
+				pending_credential_version TEXT, pending_base_url TEXT, pending_protocol TEXT,
+				pending_route_revision TEXT, kind TEXT NOT NULL DEFAULT 'byok', test_attempt_id TEXT,
+				test_intent TEXT, supports_images INTEGER NOT NULL DEFAULT 0, pending_supports_images INTEGER,
+				context_window INTEGER, max_tokens INTEGER, supports_reasoning INTEGER,
+				reasoning_levels_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+				diagnostic_code TEXT, PRIMARY KEY(owner_id, connection_id)
+			);
+			CREATE UNIQUE INDEX uniq_work_active_model_connection_per_owner
+				ON model_connections(owner_id) WHERE active = 1;
+			CREATE TABLE model_connection_commands (
+				command_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, connection_id TEXT NOT NULL,
+				provider TEXT NOT NULL, model TEXT NOT NULL, connection_revision TEXT,
+				credential_version TEXT NOT NULL, base_url TEXT, protocol TEXT, route_revision TEXT,
+				ack_json TEXT NOT NULL, created_at TEXT NOT NULL
+			);
+			CREATE TABLE model_connection_credential_cleanup (
+				owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, credential_version TEXT NOT NULL,
+				force_delete INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+				PRIMARY KEY(owner_id, connection_id, credential_version)
+			);
+		`);
+		db.close();
+	}
+	if (id === 'kimi') {
+		const userData = path.join(TMP_APP, 'kimiapp');
+		const shareDir = path.join(TMP, 'kimi-share');
+		const daimon = path.join(shareDir, 'daimon');
+		fs.mkdirSync(path.join(userData, 'bridge-store'), { recursive: true });
+		fs.mkdirSync(daimon, { recursive: true });
+		fs.writeFileSync(path.join(userData, 'daimon-storage.json'), JSON.stringify({ version: 1, shareDir }));
+		const jwt = `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'kimi-e2e-user' })).toString('base64url')}.fixture`;
+		fs.writeFileSync(path.join(userData, 'bridge-store', 'token-store.json'), JSON.stringify(kimiEnvelope({
+			origin: 'https://www.kimi.com',
+			tokens: { access_token: jwt, msh_user_id: 'kimi-e2e-user' },
+		})));
+		fs.writeFileSync(path.join(daimon, 'byok-providers.json'), JSON.stringify({
+			v: 3, accounts: {},
+			ownedResources: { providerIds: ['byok-kth-kimi', 'byok-kth-resp'], modelAliases: [], credentialRefs: [] },
+			secrets: {},
+		}));
+		fs.writeFileSync(path.join(daimon, 'config.json'), JSON.stringify({
+			credentials: { official: { apiKey: 'official-secret' } },
+			model: {
+				current: 'official',
+				providers: { official: { type: 'kimi', baseUrl: 'https://official.invalid', credential: 'official' } },
+				models: { official: { provider: 'official', model: 'official', maxContextSize: 1000, capabilities: [] } },
+			},
+		}));
+	}
 	if (id === 'cursor') {
 		const file = vscdb.stateDbPath(path.join(TMP_APP, 'cursorapp'));
 		fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -327,6 +507,10 @@ const PATCHES = {
 	'qoder-intl': { homeDir: '.ccb-test-tmp-e2e/qoder' },
 	'qoder-app-cn': { homeDir: '.ccb-test-tmp-e2e/qappcn' },
 	'qoderwork-cn': { homeDir: '.ccb-test-tmp-e2e/qw', appDirs: ['.ccb-test-tmp-e2e/qwapp'], exeNames: [] },
+	'qwenwork-cn': { homeDir: '.ccb-test-tmp-e2e/qwen', appDirs: ['.ccb-test-tmp-e2e/qwenapp'], exeNames: [] },
+	autoclaw: { homeDir: '.ccb-test-tmp-e2e/autoclaw', appDirs: ['.ccb-test-tmp-e2e/autoclawapp'] },
+	autoclaw2: { appDirs: ['.ccb-test-tmp-e2e/autoclaw2app'] },
+	kimi: { appDirs: ['.ccb-test-tmp-e2e/kimiapp'] },
 	cursor: { appDirs: ['.ccb-test-tmp-e2e/cursorapp'] },
 	codex: { homeDir: '.ccb-test-tmp-e2e/codex', codexApplyFile: path.join(TMP, 'codex-apply.json') },
 };
@@ -352,9 +536,15 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				const restore = patchClient(id, PATCHES[id]);
 				/* QoderWork / Qoder CN 桌面版桥接与真实 runtime 强相关（patchClient 换掉 exeNames
 				 * 后探测必然落空），格式闭环里显式跳过（另有 qoderbridge 专测） */
-				const bridgeOff = id === 'qoderwork-cn' || id === 'qoder-app-cn';
+				const bridgeOff = id === 'qoderwork-cn' || id === 'qoder-app-cn' || id === 'qwenwork-cn';
 				const savedBridge = bridgeOff ? process.env.CCB_QW_BRIDGE : undefined;
-				if (bridgeOff) process.env.CCB_QW_BRIDGE = 'off';
+				const savedQwenBridge = bridgeOff ? process.env.CCB_QWENWORK_BRIDGE : undefined;
+				if (bridgeOff) {
+					process.env.CCB_QW_BRIDGE = 'off';
+					process.env.CCB_QWENWORK_BRIDGE = 'off';
+				}
+				if (id === 'kimi') setKimiSafeStorage(fakeKimiStorage);
+				if (id === 'autoclaw2') setAutoClaw2SafeStorage(fakeKimiStorage);
 				try {
 				seedClient(id);
 				const c = cfg();
@@ -397,9 +587,13 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				expect(relayRequests[0].body.model).toBe(c.defaultModel);
 				expect(d.userText(relayRequests[0].body)).toBe('你好，请回复确认。');
 			} finally {
+				if (id === 'kimi') setKimiSafeStorage(null);
+				if (id === 'autoclaw2') setAutoClaw2SafeStorage(null);
 				if (bridgeOff) {
 					if (savedBridge === undefined) delete process.env.CCB_QW_BRIDGE;
 					else process.env.CCB_QW_BRIDGE = savedBridge;
+					if (savedQwenBridge === undefined) delete process.env.CCB_QWENWORK_BRIDGE;
+					else process.env.CCB_QWENWORK_BRIDGE = savedQwenBridge;
 				}
 				restore();
 			}
@@ -415,6 +609,10 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 			qoder: 'qoder-intl',
 			qoderappcn: 'qoder-app-cn',
 			qoderwork: 'qoderwork-cn',
+			qwenwork: 'qwenwork-cn',
+			autoclaw: 'autoclaw',
+			autoclaw2: 'autoclaw2',
+			kimi: 'kimi',
 			cursor: 'cursor',
 			codex: 'codex',
 		};

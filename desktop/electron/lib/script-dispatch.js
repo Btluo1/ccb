@@ -17,8 +17,8 @@
 const path = require('path');
 
 const SCRIPT_MARKER_RE = /^--ccb-script=([\w.-]+\.js)$/;
-/* 白名单：仅允许这两个无窗口子进程，防止借标记 require 任意模块 */
-const DISPATCHABLE = new Set(['qoder-secret-helper.js', 'qoder-proxy-runner.js']);
+/* 白名单：仅允许这些无窗口子进程，防止借标记 require 任意模块 */
+const DISPATCHABLE = new Set(['qoder-secret-helper.js', 'qoder-proxy-runner.js', 'kimi-secret-helper.js']);
 
 /**
  * 解析派发标记。普通启动返回 null；命中标记返回

@@ -21,6 +21,9 @@ const {
 } = require('./zcodeui');
 const vscdb = require('./vscdb');
 const { ensureQoderWorkBridge, removeQoderWorkBridge } = require('./qoderbridge');
+const { ensureQwenWorkBridge, removeQwenWorkBridge } = require('./qwenworkbridge');
+const { writeKimi, rollbackKimi, setSafeStorage: setKimiSafeStorage } = require('./kimiwriter');
+const { writeAutoClaw2, rollbackAutoClaw2, setSafeStorage: setAutoClaw2SafeStorage } = require('./autoclaw2writer');
 
 const HOME = os.homedir();
 
@@ -1698,7 +1701,7 @@ function qoderWorkRow(cfg, model, now) {
 function writeQoderWorkDb(client, cfg, log) {
 	const file = qoderWorkDbPath(client);
 	if (!file || !fs.existsSync(file)) {
-		log('提示：未找到 QoderWork 数据库（请先启动一次 QoderWork），已跳过 BYOK 模型写入。');
+		log(`提示：未找到 ${client.name} 数据库（请先启动一次），已跳过 BYOK 模型写入。`);
 		return false;
 	}
 	const { DatabaseSync } = require('node:sqlite');
@@ -1709,7 +1712,7 @@ function writeQoderWorkDb(client, cfg, log) {
 			.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='byok_custom_models'")
 			.get();
 		if (!has) {
-			log('提示：当前 QoderWork 版本没有 byok_custom_models 表，已跳过 BYOK 模型写入。');
+			log(`提示：当前 ${client.name} 版本没有 byok_custom_models 表，已跳过 BYOK 模型写入。`);
 			return false;
 		}
 		db.prepare('DELETE FROM byok_custom_models WHERE key LIKE ?').run(QODER_KEY_PREFIX + '%');
@@ -1728,6 +1731,13 @@ function writeQoderWorkDb(client, cfg, log) {
 				r.is_vl, r.is_reasoning, r.max_input_tokens, r.max_output_tokens,
 				r.encrypted_parameters, r.extra_params, r.created_at, r.updated_at
 			);
+		}
+		if (client.id === 'qwenwork-cn') {
+			// 千问办公 2.3.4 的新任务读取 app_settings.modelLevel，.models/default 只是兼容缓存。
+			db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES ('modelLevel', ?, ?)
+				ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+				.run(JSON.stringify(QODER_KEY_PREFIX + pickDefaultModel(cfg)), now);
+			log(`已写入 ${client.name} 全局默认模型 ${pickDefaultModel(cfg)}`);
 		}
 		log(`已写入 ${file} 的 byok_custom_models（${cfg.models.length} 个 CCB 模型）`);
 		return true;
@@ -1797,6 +1807,178 @@ async function rollbackQoderWork(log, client) {
 	if (removeQoderWorkBridge(client, log)) changed++;
 
 	log(changed ? '回滚完成。请重启 QoderWork。' : '没有找到需要回滚的内容。');
+	return { ok: true };
+}
+
+async function writeQwenWork(cfg, log, client) {
+	const root = qoderRoot(client);
+	if (!fs.existsSync(path.join(root, '.models'))) {
+		return {
+			ok: false,
+			error: `未登录或尚未初始化：未找到 ${path.join(root, '.models')}，请先安装、启动并登录一次 ${client.name} 再重试`,
+		};
+	}
+	if (!writeQoderWorkDb(client, cfg, log)) {
+		return { ok: false, error: `未登录或尚未初始化：未找到 ${client.name} 的 BYOK 数据库，请先启动并登录一次再重试` };
+	}
+	writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'qwork', client.name);
+	try {
+		ensureQwenWorkBridge(client, log);
+	} catch (e) {
+		await rollbackQwenWork(log, client);
+		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；本次配置已回滚` };
+	}
+	log(`完成。启动 ${client.name} 后即可在模型列表中选择 CCB 模型。`);
+	return { ok: true };
+}
+
+async function rollbackQwenWork(log, client) {
+	const root = qoderRoot(client);
+	let changed = 0;
+	const file = qoderWorkDbPath(client);
+	if (file && fs.existsSync(file)) {
+		if (restoreSqlite(file, log)) {
+			changed++;
+		} else {
+			try {
+				const { DatabaseSync } = require('node:sqlite');
+				const db = new DatabaseSync(file);
+				try {
+					const r = db.prepare('DELETE FROM byok_custom_models WHERE key LIKE ?').run(QODER_KEY_PREFIX + '%');
+					if (r && r.changes) {
+						log(`已从 ${path.basename(file)} 移除 ${r.changes} 个 CCB 模型`);
+						changed++;
+					}
+				} finally {
+					db.close();
+				}
+			} catch (e) {
+				log(`跳过数据库回滚：${e.message}`);
+			}
+		}
+	}
+	changed += rollbackQoderDefaultModel(root, log);
+	if (removeQwenWorkBridge(client, log)) changed++;
+	log(changed ? '回滚完成。请重启千问办公。' : '没有找到需要回滚的内容。');
+	return { ok: true };
+}
+
+/* AutoClaw 启动时会按 settings.json 的 catalog 重建 OpenClaw providers，并删除目录外的
+ * 供应商；两份配置必须同步写，已有的 runtime 快照也要更新，否则启动后 CCB 会被移除。 */
+const AUTOCLAW_PROVIDER = 'ccb';
+
+function autoClawPaths(client) {
+	const root = path.join(HOME, (client && client.homeDir) || '.openclaw-autoclaw');
+	const appDir = (client && client.appDirs && client.appDirs[0]) || 'AutoClaw';
+	return {
+		settings: path.join(APPDATA, appDir, 'settings.json'),
+		config: path.join(root, 'openclaw.json'),
+		runtime: path.join(root, 'openclaw.runtime.json'),
+	};
+}
+
+function readAutoClawJson(file) {
+	const value = JSON.parse(readText(file));
+	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${file} 不是有效的配置对象`);
+	return value;
+}
+
+function mergeAutoClawOpenClaw(config, cfg, entries, model) {
+	const providers = config.models && config.models.providers && typeof config.models.providers === 'object' && !Array.isArray(config.models.providers)
+		? config.models.providers
+		: {};
+	providers[AUTOCLAW_PROVIDER] = {
+		baseUrl: cfg.apiBase.replace(/\/+$/, ''),
+		apiKey: cfg.apiKey,
+		api: 'openai-completions',
+		timeoutSeconds: 7200,
+		models: entries.map((m) => ({
+			id: m.model,
+			name: m.alias,
+			contextWindow: m.contextWindow,
+			maxTokens: m.maxTokens,
+			reasoning: false,
+		})),
+	};
+	config.models = { ...(config.models || {}), providers };
+
+	const agents = config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents) ? config.agents : {};
+	const defaults = agents.defaults && typeof agents.defaults === 'object' && !Array.isArray(agents.defaults) ? agents.defaults : {};
+	const nextDefaults = {
+		...defaults,
+		model: { ...(defaults.model || {}), primary: `${AUTOCLAW_PROVIDER}/${model}` },
+	};
+	if (defaults.models && typeof defaults.models === 'object' && !Array.isArray(defaults.models) && Object.keys(defaults.models).length) {
+		nextDefaults.models = { ...defaults.models };
+		for (const id of cfg.models) nextDefaults.models[`${AUTOCLAW_PROVIDER}/${id}`] = {};
+	}
+	config.agents = { ...agents, defaults: nextDefaults };
+	return config;
+}
+
+async function writeAutoClaw(cfg, log, client) {
+	const files = autoClawPaths(client);
+	if (!fs.existsSync(files.settings) || !fs.existsSync(files.config)) {
+		return { ok: false, error: '未找到 AutoClaw 配置文件，请先启动一次 AutoClaw 再重试' };
+	}
+
+	let settings;
+	let config;
+	let runtime = null;
+	try {
+		settings = readAutoClawJson(files.settings);
+		config = readAutoClawJson(files.config);
+		if (fs.existsSync(files.runtime)) runtime = readAutoClawJson(files.runtime);
+	} catch (e) {
+		return { ok: false, error: `AutoClaw 配置解析失败，未做任何修改：${e.message}` };
+	}
+
+	const base = cfg.apiBase.replace(/\/+$/, '');
+	const model = pickDefaultModel(cfg);
+	const entries = cfg.models.map((id) => ({
+		provider: AUTOCLAW_PROVIDER,
+		model: id,
+		alias: `CCB · ${id}`,
+		isCustom: true,
+		api: 'openai-completions',
+		baseUrl: base,
+		apiKey: cfg.apiKey,
+		contextWindow: 200000,
+		maxTokens: 32000,
+		reasoning: false,
+		input: ['text'],
+	}));
+	const oldModels = settings.models && typeof settings.models === 'object' && !Array.isArray(settings.models) ? settings.models : {};
+	const oldCatalog = Array.isArray(oldModels.catalog) ? oldModels.catalog : [];
+	const catalog = oldCatalog.filter((m) => String(m && m.provider || '').trim().toLowerCase() !== AUTOCLAW_PROVIDER);
+	const primary = entries.find((m) => m.model === model);
+	settings.models = { ...oldModels, primary, catalog: [...catalog, ...entries] };
+	mergeAutoClawOpenClaw(config, cfg, entries, model);
+	if (runtime) mergeAutoClawOpenClaw(runtime, cfg, entries, model);
+
+	backupOnce(files.settings, log);
+	backupOnce(files.config, log);
+	if (runtime) backupOnce(files.runtime, log);
+	try {
+		writeText(files.settings, JSON.stringify(settings, null, 2));
+		writeText(files.config, JSON.stringify(config, null, 2));
+		if (runtime) writeText(files.runtime, JSON.stringify(runtime, null, 2));
+	} catch (e) {
+		await rollbackAutoClaw(log, client);
+		return { ok: false, error: `AutoClaw 配置写入失败：${e.message}；本次配置已回滚` };
+	}
+	log(`已写入 AutoClaw 自定义供应商 ${AUTOCLAW_PROVIDER}（${entries.length} 个模型），默认模型 ${model}`);
+	log('完成。启动 AutoClaw 后可在模型选择器中切换其它 CCB 模型。');
+	return { ok: true };
+}
+
+async function rollbackAutoClaw(log, client) {
+	const files = autoClawPaths(client);
+	let changed = 0;
+	for (const file of [files.settings, files.config, files.runtime]) {
+		if (restoreBackup(file, log)) changed++;
+	}
+	log(changed ? '回滚完成。请重启 AutoClaw。' : '没有找到需要回滚的内容。');
 	return { ok: true };
 }
 
@@ -2581,6 +2763,10 @@ const WRITERS = {
 	qoder: { apply: writeQoder, rollback: rollbackQoder, needsClosed: true },
 	qoderappcn: { apply: writeQoderAppCn, rollback: rollbackQoderAppCn, needsClosed: true },
 	qoderwork: { apply: writeQoderWork, rollback: rollbackQoderWork, needsClosed: true },
+	qwenwork: { apply: writeQwenWork, rollback: rollbackQwenWork, needsClosed: true },
+	autoclaw: { apply: writeAutoClaw, rollback: rollbackAutoClaw, needsClosed: true },
+	autoclaw2: { apply: writeAutoClaw2, rollback: rollbackAutoClaw2, needsClosed: true },
+	kimi: { apply: writeKimi, rollback: rollbackKimi, needsClosed: true },
 	zcode: { apply: writeZCode, rollback: rollbackZCode, needsClosed: true },
 	codex: { apply: writeCodex, rollback: rollbackCodex, needsClosed: true },
 };
@@ -2695,4 +2881,6 @@ module.exports = {
 	codexCatalogJson,
 	codexCatalogWithout,
 	codexCatalogIsOursOnly,
+	setKimiSafeStorage,
+	setAutoClaw2SafeStorage,
 };

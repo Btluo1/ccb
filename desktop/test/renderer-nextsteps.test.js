@@ -25,6 +25,10 @@ const CLIENTS = {
 		id: 'wb-cn', name: 'WorkBuddy', variant: '中国版', vendor: '腾讯',
 		writer: 'workbuddy', provider: 'codebuddy', installed: true, evidence: [], details: {},
 	},
+	kimi: {
+		id: 'kimi', name: 'Kimi', variant: '桌面版', vendor: '月之暗面',
+		writer: 'kimi', provider: 'openai', installed: true, evidence: [], details: {},
+	},
 	zcode: {
 		id: 'zcode', name: 'ZCode', variant: '', vendor: '智谱',
 		writer: 'zcode', provider: 'openai', installed: true, evidence: [], details: {},
@@ -163,6 +167,25 @@ describe('一键配置完成后的后续步骤提示', () => {
 		expect(text).toContain('登录');
 		expect(text).toContain('模型选择器里选一次带 CCB 的模型');
 		expect(text).toContain('读不到 WorkBuddy 的账号信息');
+		dom.window.close();
+	});
+
+	it('Kimi 原生配置已激活但界面受官方限制：不得提示手选、重试或打开即用', async () => {
+		const dom = await mount('kimi', {
+			ok: true,
+			log: ['已写入 Kimi 原生 BYOK 来源 CCB'],
+			warning: '原生配置已写入，但当前环境未开放自定义模型界面',
+		});
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
+		const text = textOf(summary);
+		expect(textOf(box)).toContain('原生 BYOK 配置已写入');
+		expect(textOf(box)).toContain('官方可用性条件');
+		expect(text).toContain('当前环境未开放自定义模型界面');
+		expect(text).not.toContain('模型选择器里选一次');
+		expect(text).not.toContain('可稍后在「详情」中重试');
+		expect(text).not.toContain('打开即可使用');
+		expect(text).not.toContain('不需要再手动切换');
 		dom.window.close();
 	});
 

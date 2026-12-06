@@ -361,6 +361,23 @@ const MANUAL_GUIDES = {
 	/* Qoder 系桌面版：自定义模型请求经服务端按权益校验，手填必被拒，不能手动接入 */
 	qoderappcn: null,
 	qoderwork: null,
+	qwenwork: null,
+	autoclaw: (v) => `
+		<div class="qa-note">AutoClaw 的服务地址应填写 API 根地址（以 <code>/v1</code> 结尾），不要粘贴完整的 <code>/chat/completions</code> 请求地址。</div>
+		<ol class="qa-steps">
+			<li>打开 AutoClaw，进入 <b>设置 → 模型设置</b>，选择「添加自定义模型」。</li>
+			<li>接口类型选 <b>OpenAI Chat Completions</b>，粘贴上方的服务地址与 API 密钥。</li>
+			<li>模型名填 <code>${esc(v.model)}</code>，显示名可填 <code>CCB · ${esc(v.model)}</code>。</li>
+			<li>保存后将其设为当前模型即可；其它 CCB 模型可按同样步骤添加。</li>
+		</ol>`,
+	kimi: (v) => `
+		<div class="qa-note warn">Kimi 3.2.31 的原生 BYOK 入口有官方可用性限制，当前实测环境未开放。CCB 可以写入原生配置，但客户端未显示自定义来源时不能选择或使用，请勿把写入成功当作配置闭环。</div>
+		<ol class="qa-steps">
+			<li>打开 Kimi 并登录；仅当你的客户端实际提供<b>自定义模型 / BYOK</b>入口时，才能手动添加来源。</li>
+			<li>接口类型选 <b>OpenAI Chat Completions</b>，粘贴上方的服务地址与 API 密钥。</li>
+			<li>选择手动添加模型，模型名填 <code>${esc(v.model)}</code>，并启用工具调用能力；其它 CCB 模型按同样步骤添加。</li>
+			<li>保存并等待模型状态变为可用，然后在模型选择器中选择 CCB 模型；没有该入口时需等待 Kimi 官方开放。</li>
+		</ol>`,
 	/* WorkBuddy / CodeBuddy：客户端自带 BYOK 自定义模型入口 */
 	workbuddy: (v) => `
 		<div class="qa-note">模型名使用平台的映射名（CodeBuddy/WorkBuddy 侧的别名）；若手填后调用报错，建议回到本窗口用「一键配置并启动」自动写入。</div>
@@ -429,6 +446,7 @@ const qoderManualHtml = () => `
 	</ol>`;
 MANUAL_GUIDES.qoderappcn = qoderManualHtml;
 MANUAL_GUIDES.qoderwork = qoderManualHtml;
+MANUAL_GUIDES.qwenwork = qoderManualHtml;
 
 function manualGuideHtml(c, v) {
 	const g = MANUAL_GUIDES[c.id] || MANUAL_GUIDES[c.writer] || MANUAL_GUIDES.generic;
@@ -770,6 +788,8 @@ function clientLoginReq(c) {
 	/* QoderWork：BYOK 模型目录按登录账号存（~/.qoderworkcn/.models/<uid>），
 	 * 未登录过则 .models 不存在，写入器会直接报「先启动并登录一次」 */
 	if (c.writer === 'qoderwork') return 'Qoder 账号';
+	if (c.writer === 'qwenwork') return '千问账号';
+	if (c.writer === 'kimi') return 'Kimi 账号';
 	return null;
 }
 
@@ -800,6 +820,13 @@ function nextStepsHtml(c) {
 				<li>回到本窗口，重新点一次「一键配置并启动」。登录后全部模型会写进账号并自动设为当前模型，不需要在模型选择器里手动切换。</li>
 			</ol>
 			<div class="as-steps-note">自定义模型保存在客户端账号里，未登录时客户端不提供模型选择器，CCB 无法写入。</div>
+		</div>`;
+	}
+
+	if (c.writer === 'kimi') {
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：原生 BYOK 配置已写入，但当前客户端未开放自定义模型界面时仍不能使用</span></div>
+			<div class="as-steps-text">Kimi 会验证并激活 CCB 来源，但是否展示该来源由官方可用性条件决定；若菜单中没有 CCB，重复写入或重启无法绕过此限制。</div>
 		</div>`;
 	}
 
@@ -839,6 +866,9 @@ function showSummary(selected) {
 		/* 本地代理没起来：配置虽已写入，客户端请求也发不出去——按失败醒目提示 */
 		if (r.ok && r.proxyError) {
 			return `<div class="as-line fail"><b>${name}</b>：${esc(r.proxyError)}</div>`;
+		}
+		if (r.ok && launched && c.writer === 'kimi') {
+			return `<div class="as-line warn"><b>${name}</b>：原生 BYOK 配置已写入；${esc(r.warning || '自定义模型入口是否开放由 Kimi 官方可用性条件决定，请确认模型菜单中实际显示 CCB 后再使用')}。</div>`;
 		}
 		if (r.ok && launched && r.warning) {
 			return `<div class="as-line warn"><b>${name}</b>：模型已写入，但${esc(r.warning)}。可稍后在「详情」中重试。</div>`;
@@ -1182,7 +1212,7 @@ function renderPanel() {
 						Qoder IDE 系的聊天推理在 <b>Qoder 云端</b>执行：请求发往官方网关、用你的 Qoder 登录态鉴权，
 						模型端点由服务端按「服务商」写死（服务商为固定的厂商列表，没有可填的地址项），
 						请求体还是加密的 —— 第三方中转既接不进去，本地也改不了。<br><br>
-						<b>可正常使用的是</b>：Qoder CN 桌面版、QoderWork（国际版 / 中国版），
+						<b>可正常使用的是</b>：Qoder CN 桌面版、QoderWork（国际版 / 中国版）、千问办公，
 						以及 Trae 系 / CodeBuddy / WorkBuddy / ZCode / Cursor / Codex。
 					</div>
 				</div>
@@ -1252,13 +1282,15 @@ async function applyOne(c) {
 		renderClients();
 		renderPanel();
 		showSummary([c]);
-		const needLogin = clientLoginReq(c) && (r.ok === false ? /未登录/.test(r.error || '') : !!r.warning);
+		const needLogin = c.writer !== 'kimi' && clientLoginReq(c) && (r.ok === false ? /未登录/.test(r.error || '') : !!r.warning);
 		if (proxyError) {
 			toast(`${c.name} 配置已写入，但本地代理启动失败，客户端请求将无法转发`);
 		} else if (needLogin) {
 			toast(`${c.name} 还差一步：先在客户端登录，再回来重新配置`);
 		} else if (r.ok && r.warning) {
-			toast(`${c.name} 配置已写入，需在模型选择器里选一次 CCB 模型`);
+			toast(c.writer === 'kimi'
+				? `${c.name} 原生配置已写入；自定义模型入口未开放时仍不能使用`
+				: `${c.name} 配置已写入，需在模型选择器里选一次 CCB 模型`);
 		} else {
 			toast(r.ok ? `${c.name} 配置已写入` : '写入失败，请查看日志');
 		}
@@ -1452,7 +1484,7 @@ const HELP_ITEMS = [
 		q: '配置完成后，客户端里还是原来的模型 / 找不到 CCB 模型',
 		a: `<ol class="qa-steps">
 			<li>打开客户端，在<b>模型选择器</b>里选一次带 <b>CCB</b> 前缀的模型（形如 <code>CCB glm-5.3</code>）。</li>
-			<li>Trae 系（TRAE CN / Trae / TraeWork）、WorkBuddy、QoderWork 的模型保存在你的客户端账号里：先在客户端登录，再回到本窗口重新点「一键配置并启动」。</li>
+			<li>Trae 系（TRAE CN / Trae / TraeWork）、WorkBuddy、QoderWork、千问办公的模型保存在你的客户端账号里：先在客户端登录，再回到本窗口重新点「一键配置并启动」。</li>
 			<li>注意别选错：客户端自带模型可能与 CCB 模型同名（比如都叫 glm-5.3），只有带 <b>CCB</b> 前缀的才是走中转的。</li>
 		</ol>`,
 	},
@@ -1500,9 +1532,9 @@ const HELP_ITEMS = [
 		<div class="qa-note">只在聊天里用 CCB 模型的话，「官方自定义模型」模式更简单稳定，不用装证书。</div>`,
 	},
 	{
-		q: 'Kimi 的模型选择器里看不到 CCB 模型',
-		a: `<p>这是 Kimi 桌面版的限制：配置已写入并对聊天生效，但模型不会出现在它的选择器里，属正常现象。</p>
-		<p>若 Kimi 官方启动时同步覆盖了当前模型，回到本窗口重新点一次「一键配置并启动」即可。</p>`,
+		q: 'Kimi 配置后在哪里选择 CCB 模型',
+		a: `<p>CCB 会写入 Kimi 的原生「自定义模型 / BYOK」配置，但当前实测版本的入口受官方可用性条件限制，原生来源激活不代表模型菜单一定显示 CCB。</p>
+		<p>只有客户端实际展示 CCB 来源时才能选择使用；未显示时，重复写入或重启无法绕过限制，需等待 Kimi 官方开放。官方模型同步还可能恢复官方默认模型。</p>`,
 	},
 	{
 		q: 'Codex 桌面版在开始菜单里叫「ChatGPT」，会改写我的 ChatGPT 账号吗？',
@@ -1524,7 +1556,7 @@ const HELP_ITEMS = [
 	{
 		q: '一键配置失败，能不能手动配置？',
 		a: `<p>可以。点第 2 步右上角的「<b>手动配置教程</b>」：选择你的客户端后，会给出该客户端的手动接入步骤，服务地址和 API 密钥都能一键复制。</p>
-		<div class="qa-note">Qoder 系桌面版（Qoder CN / QoderWork）暂不支持手动配置，弹窗里给了对应的失败排查步骤。</div>`,
+		<div class="qa-note">Qoder 系桌面版（Qoder CN / QoderWork）与千问办公暂不支持手动配置，弹窗里给了对应的失败排查步骤。</div>`,
 	},
 	{
 		q: '其他异常：聊天报错 / 没反应 / 很慢',
