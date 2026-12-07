@@ -45,7 +45,7 @@ function makeCcb() {
 		},
 		api: {
 			profile: async () => ({ user: { username: 'tester', credits: 10 } }),
-			models: async () => ({ models: [{ id: 'codeb-auto' }] }),
+			models: async () => ({ models: [{ id: 'glm-5.3' }] }),
 			currentKey: async () => ({ key: { apiKey: 'sk-ccb-testkey' }, baseUrl: 'https://code.btluo.com/v1' }),
 			redeem: async () => ({}),
 		},
@@ -58,8 +58,8 @@ function makeCcb() {
 		pickClientPath: async () => null,
 		setCustomPath: async () => ({ ok: false }),
 		clearCustomPath: async () => ({ ok: true }),
-		verifyKey: async () => ({ ok: true, models: ['codeb-auto'] }),
-		getState: async () => ({ apiBaseUrl: 'https://code.btluo.com/v1', models: [{ id: 'codeb-auto' }] }),
+		verifyKey: async () => ({ ok: true, models: ['glm-5.3'] }),
+		getState: async () => ({ apiBaseUrl: 'https://code.btluo.com/v1', models: [{ id: 'glm-5.3' }] }),
 		saveState: () => ({}),
 		update: {
 			onState: () => {},

@@ -70,7 +70,16 @@ describe('客户端品牌图标资源完整性', () => {
 		expect(BRAND_ICONS).toMatchObject({
 			autoclaw: 'autoclaw',
 			autoclaw2: 'autoclaw2',
+			easyclaw: 'easyclaw',
+			teleagent: 'teleagent',
+			ima: 'ima',
 			'qwenwork-cn': 'qwenwork',
+			'claude-code': 'claude-code',
+			opencode: 'opencode',
+			cline: 'cline',
+			marvis: 'marvis',
+			lobsterai: 'lobsterai',
+			aionclaw: 'aionclaw',
 		});
 		for (const [clientId, icon] of Object.entries(BRAND_ICONS)) {
 			const file = fileURLToPath(new URL(`../renderer/icons/${icon}.png`, import.meta.url));

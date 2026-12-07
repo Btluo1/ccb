@@ -35,6 +35,10 @@ function tasklistHas(exeName) {
 }
 
 function isClientRunning(client) {
+	if (client.exeRequiredSibling) {
+		const pids = desktopProcessIds(client);
+		return !!(pids && pids.length);
+	}
 	if (client.exeNames) return client.exeNames.some(tasklistHas);
 	return false;
 }
@@ -53,6 +57,63 @@ function taskkill(args) {
 	}
 }
 
+function desktopProcessIds(client) {
+	const filter = (client.exeNames || []).map((name) => `Name='${name.replace(/'/g, "''")}'`).join(' OR ');
+	if (!filter) return [];
+	const script = `Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress`;
+	let result;
+	try {
+		result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+			encoding: 'utf8', timeout: 15000, windowsHide: true,
+		});
+	} catch {
+		return null;
+	}
+	if (result.status !== 0) return null;
+	if (!result.stdout || !result.stdout.trim()) return [];
+	try {
+		const rows = JSON.parse(result.stdout);
+		return (Array.isArray(rows) ? rows : [rows])
+			.filter((row) => row && row.ExecutablePath
+				&& fs.existsSync(path.join(path.dirname(row.ExecutablePath), client.exeRequiredSibling)))
+			.map((row) => Number(row.ProcessId))
+			.filter((pid) => Number.isInteger(pid) && pid > 0);
+	} catch {
+		return null;
+	}
+}
+
+function pidRunning(pid) {
+	try {
+		const result = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+			encoding: 'utf8', timeout: 4000, windowsHide: true,
+		});
+		return result.status === 0 && !!result.stdout && new RegExp(`^\\s*"[^"]+\\.exe","${pid}",`, 'im').test(result.stdout);
+	} catch {
+		return false;
+	}
+}
+
+async function waitPidsExit(pids, waitMs) {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		const running = pids.filter(pidRunning);
+		if (!running.length) return true;
+		if (Date.now() >= deadline) return false;
+		await sleep(700);
+	}
+}
+
+async function stopDesktopClient(client) {
+	const pids = desktopProcessIds(client);
+	if (!pids) return { wasRunning: false, stopped: false };
+	if (!pids.length) return { wasRunning: false, stopped: true };
+	for (const pid of pids) taskkill(['/PID', String(pid)]);
+	if (await waitPidsExit(pids, GRACEFUL_WAIT_MS)) return { wasRunning: true, stopped: true };
+	for (const pid of pids.filter(pidRunning)) taskkill(['/F', '/T', '/PID', String(pid)]);
+	return { wasRunning: true, stopped: await waitPidsExit(pids, FORCE_WAIT_MS) };
+}
+
 async function waitAllExit(exeNames, waitMs) {
 	const deadline = Date.now() + waitMs;
 	for (;;) {
@@ -67,6 +128,7 @@ async function waitAllExit(exeNames, waitMs) {
  * @returns {{ wasRunning: boolean, stopped: boolean }}
  */
 async function stopClient(client) {
+	if (client.exeRequiredSibling) return stopDesktopClient(client);
 	const exeNames = client.exeNames || [];
 	if (!exeNames.some(tasklistHas)) return { wasRunning: false, stopped: true };
 
@@ -94,6 +156,7 @@ function findLaunchExe(client, detected) {
 	const isExe = (p) => !!p && /\.exe$/i.test(p) && fs.existsSync(p);
 
 	if (d.customPath) {
+		if (client.exeRequiredSibling) return isExe(d.customResolvedExe) ? d.customResolvedExe : null;
 		if (isExe(d.customPath)) return d.customPath;
 		for (const exeName of client.exeNames || []) {
 			if (fs.existsSync(path.join(d.customPath, exeName))) {
@@ -121,13 +184,16 @@ function spawnDetached(exePath, extraEnv, extraArgs) {
 }
 
 /** 进程是否已出现（拿不到 spawn 的异步失败，用「进程出现在 tasklist 里」判定启动成功） */
-async function waitProcUp(exeNames, waitMs) {
+async function waitProcUp(exeNames, waitMs, client = null) {
 	const names = exeNames || [];
 	if (!names.length) return false;
+	const isUp = () => client && client.exeRequiredSibling
+		? (desktopProcessIds(client) || []).length > 0
+		: names.some(tasklistHas);
 	const deadline = Date.now() + waitMs;
 	for (;;) {
-		if (names.some(tasklistHas)) return true;
-		if (Date.now() >= deadline) return names.some(tasklistHas);
+		if (isUp()) return true;
+		if (Date.now() >= deadline) return isUp();
 		await sleep(400);
 	}
 }
@@ -150,13 +216,13 @@ async function launchAppx(client, opts, appx, exe) {
 		try {
 			spawnDetached(explorer, null, ['shell:AppsFolder\\' + appx.aumid]);
 		} catch {}
-		if (await waitProcUp(names, 8000)) return true;
+		if (await waitProcUp(names, 8000, client)) return true;
 	}
 	if (exe) {
 		try {
 			spawnDetached(exe, opts && opts.env, opts && opts.args);
 		} catch {}
-		if (await waitProcUp(names, 8000)) return true;
+		if (await waitProcUp(names, 8000, client)) return true;
 	}
 	return false;
 }

@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { webcrypto } = require('node:crypto');
+const { parse: parseJsoncDocument, modify: modifyJsonc, applyEdits } = require('jsonc-parser');
 const { getClient, regQueryUserEnv, APPDATA } = require('./clients');
 const { runningAmong } = require('./proc');
 const { findLaunchExe, stopClient } = require('./launcher');
@@ -24,6 +25,12 @@ const { ensureQoderWorkBridge, removeQoderWorkBridge } = require('./qoderbridge'
 const { ensureQwenWorkBridge, removeQwenWorkBridge } = require('./qwenworkbridge');
 const { writeKimi, rollbackKimi, setSafeStorage: setKimiSafeStorage } = require('./kimiwriter');
 const { writeAutoClaw2, rollbackAutoClaw2, setSafeStorage: setAutoClaw2SafeStorage } = require('./autoclaw2writer');
+const { writeMarvis, rollbackMarvis, setMarvisSafeStorage, setMarvisSessionFactory } = require('./marvisui');
+const { writeLobsterAi, rollbackLobsterAi } = require('./lobsteraiwriter');
+const { writeAionClaw, rollbackAionClaw } = require('./aionclawwriter');
+const { writeEasyClaw, rollbackEasyClaw } = require('./easyclawwriter');
+const { writeTeleAgent, rollbackTeleAgent } = require('./teleagentui');
+const { writeIma, rollbackIma, setImaSafeStorage, setImaUiRunner } = require('./imaui');
 
 const HOME = os.homedir();
 
@@ -2166,6 +2173,103 @@ async function rollbackZCode(log, client, detected) {
 	return { ok: true };
 }
 
+/* Cline 桌面版与 CLI/扩展共用 ~/.cline，但只有桌面版需要 cline-app.exe 作为安装凭据。 */
+function clineProvidersFile(client) {
+	const override = process.env.CLINE_PROVIDER_SETTINGS_PATH;
+	if (override) return override;
+	return path.join(HOME, (client && client.homeDir) || '.cline', 'data', 'settings', 'providers.json');
+}
+
+function readClineProviders(file) {
+	if (!fs.existsSync(file)) return { version: 1, modes: {}, providers: {} };
+	let data;
+	try {
+		data = JSON.parse(readText(file));
+	} catch {
+		throw new Error(`Cline 配置解析失败，为避免覆盖用户配置已停止写入：${file}`);
+	}
+	if (!data || typeof data !== 'object' || Array.isArray(data)) {
+		throw new Error(`Cline 配置格式不受支持，为避免覆盖用户配置已停止写入：${file}`);
+	}
+	if (data.providers !== undefined && (!data.providers || typeof data.providers !== 'object' || Array.isArray(data.providers))) {
+		throw new Error(`Cline providers 格式不受支持，为避免覆盖用户配置已停止写入：${file}`);
+	}
+	const current = data.providers && data.providers['openai-compatible'];
+	if (current !== undefined && (!current || typeof current !== 'object' || Array.isArray(current))) {
+		throw new Error(`Cline openai-compatible 配置格式不受支持：${file}`);
+	}
+	if (current && current.settings !== undefined && (!current.settings || typeof current.settings !== 'object' || Array.isArray(current.settings))) {
+		throw new Error(`Cline openai-compatible settings 格式不受支持：${file}`);
+	}
+	return data;
+}
+
+async function writeCline(cfg, log, client) {
+	const file = clineProvidersFile(client);
+	const data = readClineProviders(file);
+	if (fs.existsSync(file)) backupOnce(file, log);
+
+	const providers = data.providers || {};
+	const previous = providers['openai-compatible'] || {};
+	const model = pickDefaultModel(cfg);
+	providers['openai-compatible'] = {
+		...previous,
+		settings: {
+			...(previous.settings || {}),
+			provider: 'openai-compatible',
+			apiKey: cfg.apiKey,
+			model,
+			baseUrl: cfg.apiBase.replace(/\/+$/, ''),
+		},
+		updatedAt: new Date().toISOString(),
+		tokenSource: 'manual',
+	};
+	data.version = 1;
+	data.lastUsedProvider = 'openai-compatible';
+	data.modes = data.modes || {};
+	data.providers = providers;
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	writeText(file, JSON.stringify(data, null, 2) + '\n');
+	log(`已写入 Cline 的 OpenAI 兼容供应商，当前模型设为 ${model}`);
+	log('已激活 CCB 供应商；Cline 账号与其他供应商配置保持不变。');
+	return { ok: true };
+}
+
+async function rollbackCline(log, client) {
+	const file = clineProvidersFile(client);
+	if (!fs.existsSync(file)) {
+		log('没有找到需要回滚的 Cline 配置。');
+		return { ok: true };
+	}
+	if (restoreBackup(file, log)) {
+		log('回滚完成。请重启 Cline。');
+		return { ok: true };
+	}
+
+	const data = readClineProviders(file);
+	const providers = data.providers || {};
+	if (!providers['openai-compatible'] && data.lastUsedProvider !== 'openai-compatible') {
+		log('没有找到需要回滚的 Cline 配置。');
+		return { ok: true };
+	}
+	delete providers['openai-compatible'];
+	const remaining = Object.keys(providers);
+	if (!remaining.length && data.lastUsedProvider === 'openai-compatible') {
+		fs.rmSync(file);
+		log('已删除 CCB 新建的 Cline 配置文件。');
+		return { ok: true };
+	}
+	if (data.lastUsedProvider === 'openai-compatible') {
+		if (providers.cline) data.lastUsedProvider = 'cline';
+		else if (remaining.length) data.lastUsedProvider = remaining[0];
+		else delete data.lastUsedProvider;
+	}
+	data.providers = providers;
+	writeText(file, JSON.stringify(data, null, 2) + '\n');
+	log('已移除 CCB 供应商并恢复其他 Cline 供应商。');
+	return { ok: true };
+}
+
 /* ---------- Codex 桌面版（MSIX 包 OpenAI.Codex，开始菜单显示为 ChatGPT） ----------
  * 逐条取证（2026-10-07，本机应用包 v26.930.4958.0 / core 0.153.2）：
  *   1) 应用根 = ~/.codex：包内主进程 resolveCodexHome() = process.env.CODEX_HOME ??
@@ -2748,6 +2852,450 @@ function cleanupLegacyKiroEnv(log) {
 	return { ok: true };
 }
 
+/* ---------- OpenCode 桌面版（全局 JSON / JSONC） ---------- */
+const OPENCODE_FILENAMES = ['opencode.json', 'opencode.jsonc'];
+const OPENCODE_NATIVE_PACKAGE = '@opencode/ai/providers/openai-compatible';
+const OPENCODE_LEGACY_PACKAGE = '@ai-sdk/openai-compatible';
+
+function openCodeDir(client) {
+	return process.env.OPENCODE_CONFIG_DIR || path.join(HOME, (client && client.homeDir) || '.config/opencode');
+}
+
+function openCodeIsObject(value) {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readOpenCodeLayer(file) {
+	if (!fs.existsSync(file)) return { file, exists: false, text: '', data: {} };
+	const text = readText(file);
+	const errors = [];
+	const data = parseJsoncDocument(text, errors, { allowTrailingComma: true, disallowComments: false });
+	if (errors.length || !openCodeIsObject(data)) {
+		throw new Error(`${path.basename(file)} 不是有效的 JSON/JSONC 对象，已停止写入`);
+	}
+	return { file, exists: true, text, data };
+}
+
+function openCodeLayers(client) {
+	return OPENCODE_FILENAMES.map((name) => readOpenCodeLayer(path.join(openCodeDir(client), name)));
+}
+
+function openCodeDefinitions(layers) {
+	const found = [];
+	for (const layer of layers) {
+		for (const container of ['provider', 'providers']) {
+			const providers = layer.data[container];
+			if (providers === undefined) continue;
+			if (!openCodeIsObject(providers)) {
+				throw new Error(`${path.basename(layer.file)} 的 ${container} 必须是对象`);
+			}
+			if (!Object.prototype.hasOwnProperty.call(providers, 'codeb')) continue;
+			if (!openCodeIsObject(providers.codeb)) {
+				throw new Error(`${path.basename(layer.file)} 的 ${container}.codeb 必须是对象`);
+			}
+			found.push({ layer, container, entry: providers.codeb });
+		}
+	}
+	return found;
+}
+
+function openCodeFormat(text) {
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	const indent = /(?:^|\n)( +)\S/.exec(text);
+	return {
+		formattingOptions: {
+			insertSpaces: !/(?:^|\n)\t+\S/.test(text),
+			tabSize: indent ? Math.min(indent[1].length, 8) : 2,
+			eol,
+		},
+	};
+}
+
+function editOpenCode(text, propertyPath, value, format) {
+	return applyEdits(text, modifyJsonc(text, propertyPath, value, format));
+}
+
+function openCodeModelMap(models) {
+	return Object.fromEntries(models.map((id) => [id, { name: id }]));
+}
+
+function updateOpenCodeProvider(layer, container, entry, cfg) {
+	const legacy = container === 'provider';
+	const packageKey = legacy ? 'npm' : 'package';
+	const packageName = legacy ? OPENCODE_LEGACY_PACKAGE : OPENCODE_NATIVE_PACKAGE;
+	const settingsKey = legacy ? 'options' : 'settings';
+	const basePath = [container, 'codeb'];
+	const format = openCodeFormat(layer.text);
+	let text = layer.text;
+	if (entry[packageKey] !== packageName) {
+		text = editOpenCode(text, [...basePath, packageKey], packageName, format);
+	}
+	if (typeof entry.name !== 'string' || !entry.name) {
+		text = editOpenCode(text, [...basePath, 'name'], CCB_LABEL, format);
+	}
+	const settings = entry[settingsKey];
+	const baseURL = cfg.apiBase.replace(/\/+$/, '');
+	if (settings === undefined) {
+		text = editOpenCode(text, [...basePath, settingsKey], { baseURL, apiKey: cfg.apiKey }, format);
+	} else {
+		if (!openCodeIsObject(settings)) {
+			throw new Error(`${path.basename(layer.file)} 的 ${container}.codeb.${settingsKey} 必须是对象`);
+		}
+		if (settings.baseURL !== baseURL) {
+			text = editOpenCode(text, [...basePath, settingsKey, 'baseURL'], baseURL, format);
+		}
+		if (settings.apiKey !== cfg.apiKey) {
+			text = editOpenCode(text, [...basePath, settingsKey, 'apiKey'], cfg.apiKey, format);
+		}
+	}
+	if (entry.models === undefined) {
+		text = editOpenCode(text, [...basePath, 'models'], openCodeModelMap(cfg.models), format);
+	} else {
+		if (!openCodeIsObject(entry.models)) {
+			throw new Error(`${path.basename(layer.file)} 的 ${container}.codeb.models 必须是对象`);
+		}
+		for (const id of Object.keys(entry.models)) {
+			if (!cfg.models.includes(id)) {
+				text = editOpenCode(text, [...basePath, 'models', id], undefined, format);
+			}
+		}
+		for (const id of cfg.models) {
+			if (!openCodeIsObject(entry.models[id])) {
+				text = editOpenCode(text, [...basePath, 'models', id], { name: id }, format);
+			}
+		}
+	}
+	return text;
+}
+
+function writeOpenCode(cfg, log, client) {
+	const touched = [];
+	try {
+		const defaultModel = pickDefaultModel(cfg);
+		if (!defaultModel) throw new Error('没有可写入 OpenCode 的模型');
+		const layers = openCodeLayers(client);
+		const definitions = openCodeDefinitions(layers);
+		if (definitions.length > 1) {
+			throw new Error('检测到多个 provider/providers 中的 codeb 定义；请先手动合并，避免 OpenCode 供应商冲突');
+		}
+		const modelLayer = [...layers].reverse().find((layer) => layer.exists) || layers[0];
+		const target = definitions[0] || { layer: modelLayer, container: 'providers', entry: null };
+		const texts = new Map(layers.map((layer) => [layer.file, layer.text]));
+		let providerText;
+		if (target.entry) {
+			providerText = updateOpenCodeProvider(target.layer, target.container, target.entry, cfg);
+		} else {
+			const provider = {
+				name: CCB_LABEL,
+				package: OPENCODE_NATIVE_PACKAGE,
+				settings: { baseURL: cfg.apiBase.replace(/\/+$/, ''), apiKey: cfg.apiKey },
+				models: openCodeModelMap(cfg.models),
+			};
+			providerText = editOpenCode(
+				target.layer.text, ['providers', 'codeb'], provider, openCodeFormat(target.layer.text)
+			);
+		}
+		texts.set(target.layer.file, providerText);
+		const modelText = editOpenCode(
+			texts.get(modelLayer.file), ['model'], `codeb/${defaultModel}`, openCodeFormat(modelLayer.text)
+		);
+		texts.set(modelLayer.file, modelText);
+		const plans = layers
+			.filter((layer) => texts.get(layer.file) !== layer.text)
+			.map((layer) => ({ ...layer, next: texts.get(layer.file) }));
+		if (!plans.length) {
+			log('OpenCode 配置已经是最新状态。');
+			return { ok: true };
+		}
+		for (const plan of plans) {
+			if (plan.exists) backupOnce(plan.file, log);
+		}
+		try {
+			for (const plan of plans) {
+				fs.mkdirSync(path.dirname(plan.file), { recursive: true });
+				touched.push(plan);
+				writeText(plan.file, plan.next);
+			}
+		} catch (error) {
+			for (const plan of touched.reverse()) {
+				try {
+					if (plan.exists) writeText(plan.file, plan.text);
+					else fs.rmSync(plan.file, { force: true });
+				} catch (restoreError) {
+					log(`恢复 ${path.basename(plan.file)} 失败：${restoreError.message}`);
+				}
+			}
+			throw error;
+		}
+		log(`已写入 OpenCode 的 codeb 供应商、${cfg.models.length} 个模型和默认模型 ${defaultModel}。`);
+		log('OpenCode 桌面版与 CLI 共用此全局配置；项目级或会话级模型选择可能覆盖默认模型。');
+		return { ok: true };
+	} catch (error) {
+		log(`OpenCode 配置失败：${error.message}`);
+		return { ok: false, error: error.message };
+	}
+}
+
+function cleanOpenCodeWithoutBackup(layer) {
+	const format = openCodeFormat(layer.text);
+	let text = layer.text;
+	for (const container of ['provider', 'providers']) {
+		const providers = layer.data[container];
+		if (!openCodeIsObject(providers) || !Object.prototype.hasOwnProperty.call(providers, 'codeb')) continue;
+		text = editOpenCode(text, [container, 'codeb'], undefined, format);
+		if (Object.keys(providers).length === 1) {
+			text = editOpenCode(text, [container], undefined, format);
+		}
+	}
+	if (typeof layer.data.model === 'string' && layer.data.model.startsWith('codeb/')) {
+		text = editOpenCode(text, ['model'], undefined, format);
+	}
+	const freshNative = Object.keys(layer.data).length === 2
+		&& openCodeIsObject(layer.data.providers)
+		&& Object.keys(layer.data.providers).length === 1
+		&& Object.prototype.hasOwnProperty.call(layer.data.providers, 'codeb')
+		&& typeof layer.data.model === 'string'
+		&& layer.data.model.startsWith('codeb/');
+	return { text, remove: freshNative };
+}
+
+function rollbackOpenCode(log, client) {
+	let changed = 0;
+	try {
+		for (const name of OPENCODE_FILENAMES) {
+			const file = path.join(openCodeDir(client), name);
+			if (restoreBackup(file, log)) {
+				changed++;
+				continue;
+			}
+			if (!fs.existsSync(file)) continue;
+			const layer = readOpenCodeLayer(file);
+			const cleaned = cleanOpenCodeWithoutBackup(layer);
+			if (cleaned.remove) {
+				fs.rmSync(file);
+				changed++;
+				log(`已删除 ${name}`);
+			} else if (cleaned.text !== layer.text) {
+				writeText(file, cleaned.text);
+				changed++;
+				log(`已清理 ${name} 中的 CCB 配置`);
+			}
+		}
+		log(changed ? 'OpenCode 配置已回滚。' : '没有找到需要回滚的 OpenCode 配置。');
+		return { ok: true };
+	} catch (error) {
+		log(`OpenCode 回滚失败：${error.message}`);
+		return { ok: false, error: error.message };
+	}
+}
+
+/* ---------- Claude Code 桌面版（Claude Desktop 的 Code 标签页） ----------
+ * 桌面端不读 ~/.claude/settings.json 的 ANTHROPIC_*；HKCU 用户策略只合并
+ * 本通道的六个值，其它策略保持原样。 */
+const CLAUDE_POLICY_NAMES = [
+	'inferenceProvider',
+	'inferenceCredentialKind',
+	'inferenceGatewayBaseUrl',
+	'inferenceGatewayApiKey',
+	'inferenceGatewayAuthScheme',
+	'inferenceModels',
+];
+const CLAUDE_BACKUP_ENCRYPTION = 'safeStorage.v1';
+let claudeCodeSafeStorage = null;
+
+function setClaudeCodeSafeStorage(adapter) {
+	claudeCodeSafeStorage = adapter || null;
+}
+
+function claudeSafeStorage() {
+	const storage = claudeCodeSafeStorage || require('electron').safeStorage;
+	if (!storage || !storage.isEncryptionAvailable()) {
+		throw new Error('Claude 策略备份需要 Windows 当前用户安全存储，但当前不可用');
+	}
+	return storage;
+}
+
+function claudeRegError(result, fallback) {
+	const detail = (result.error && result.error.message) || (result.stderr && result.stderr.trim());
+	return new Error(detail ? `${fallback}：${detail}` : fallback);
+}
+
+function claudeRegRead(root) {
+	const r = spawnSync('reg', ['query', root], { encoding: 'utf8', timeout: 8000, windowsHide: true });
+	if (r.error) throw claudeRegError(r, '读取 Claude 策略失败');
+	if (r.status === 1) return null;
+	if (r.status !== 0) throw claudeRegError(r, '读取 Claude 策略失败');
+	const values = {};
+	for (const line of (r.stdout || '').split(/\r?\n/)) {
+		const m = /^\s*(.+?)\s+(REG_[A-Z_]+)(?:\s+(.*))?$/.exec(line);
+		if (m) values[m[1]] = { type: m[2], data: m[3] || '' };
+	}
+	return values;
+}
+
+function claudeRegWrite(root, name, value) {
+	const match = /^(HKCU|HKLM)\\(.+)$/.exec(root);
+	const type = { REG_SZ: 'String', REG_EXPAND_SZ: 'ExpandString' }[value.type];
+	if (!match || !type) throw new Error(`不支持的 Claude 策略写入格式：${name}`);
+	const hive = match[1] === 'HKCU' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE';
+	const script = `$ErrorActionPreference = 'Stop'
+$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$keyPath = 'Registry::' + $payload.root
+if (-not (Test-Path -LiteralPath $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
+Set-ItemProperty -LiteralPath $keyPath -Name $payload.name -Type $payload.type -Value $payload.data`;
+	const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+		input: JSON.stringify({ root: `${hive}\\${match[2]}`, name, type, data: String(value.data) }),
+		encoding: 'utf8', timeout: 8000, windowsHide: true,
+	});
+	if (r.error || r.status !== 0) throw claudeRegError(r, `写入 Claude 策略 ${name} 失败`);
+}
+
+function claudeRegDelete(root, name) {
+	const r = spawnSync('reg', ['delete', root, '/v', name, '/f'], {
+		encoding: 'utf8', timeout: 8000, windowsHide: true,
+	});
+	if (r.error || r.status !== 0) throw claudeRegError(r, `删除 Claude 策略 ${name} 失败`);
+}
+
+function claudeRegRemove(root) {
+	const r = spawnSync('reg', ['delete', root, '/f'], {
+		encoding: 'utf8', timeout: 8000, windowsHide: true,
+	});
+	if (r.error || r.status !== 0) throw claudeRegError(r, '清理空 Claude 策略项失败');
+}
+
+const systemClaudeCodeRegistry = {
+	read: claudeRegRead,
+	write: claudeRegWrite,
+	delete: claudeRegDelete,
+	remove: claudeRegRemove,
+};
+let claudeCodeRegistry = systemClaudeCodeRegistry;
+function setClaudeCodeRegistry(adapter) {
+	claudeCodeRegistry = adapter || systemClaudeCodeRegistry;
+}
+
+function readClaudeBackup(file, policyKey) {
+	if (!fs.existsSync(file)) return null;
+	const data = JSON.parse(readText(file));
+	if (!data || data.version !== 2 || data.policyKey !== policyKey
+		|| typeof data.keyExisted !== 'boolean' || !data.values || Array.isArray(data.values)) {
+		throw new Error('Claude 策略备份格式无效');
+	}
+	for (const name of CLAUDE_POLICY_NAMES) {
+		const value = data.values[name];
+		if (value !== null && (!value || typeof value.type !== 'string' || typeof value.data !== 'string')) {
+			throw new Error('Claude 策略备份内容无效');
+		}
+		if (!value) continue;
+		if (name === 'inferenceGatewayApiKey') {
+			if (value.encryption !== CLAUDE_BACKUP_ENCRYPTION) throw new Error('Claude 策略备份中的原 API Key 未加密');
+			value.data = claudeSafeStorage().decryptString(Buffer.from(value.data, 'base64'));
+			delete value.encryption;
+		} else if (value.encryption !== undefined) {
+			throw new Error('Claude 策略备份内容无效');
+		}
+	}
+	return data;
+}
+
+function snapshotClaudeValues(policyKey, current) {
+	const values = {};
+	for (const name of CLAUDE_POLICY_NAMES) values[name] = current && current[name] ? { ...current[name] } : null;
+	return { version: 2, policyKey, keyExisted: current !== null, values };
+}
+
+function createClaudeBackup(file, policyKey, current) {
+	const existing = readClaudeBackup(file, policyKey);
+	if (existing) return existing;
+	const snapshot = snapshotClaudeValues(policyKey, current);
+	const stored = JSON.parse(JSON.stringify(snapshot));
+	const apiKey = stored.values.inferenceGatewayApiKey;
+	if (apiKey) {
+		apiKey.data = claudeSafeStorage().encryptString(apiKey.data).toString('base64');
+		apiKey.encryption = CLAUDE_BACKUP_ENCRYPTION;
+	}
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	writeText(file, JSON.stringify(stored, null, 2) + '\n');
+	return snapshot;
+}
+
+function restoreClaudeSnapshot(registry, snapshot) {
+	const errors = [];
+	let current;
+	try {
+		current = registry.read(snapshot.policyKey);
+	} catch (error) {
+		return [error.message];
+	}
+	for (const name of CLAUDE_POLICY_NAMES) {
+		try {
+			const value = snapshot.values[name];
+			if (value) registry.write(snapshot.policyKey, name, value);
+			else if (current && Object.hasOwn(current, name)) registry.delete(snapshot.policyKey, name);
+		} catch (error) {
+			errors.push(error.message);
+		}
+	}
+	if (!snapshot.keyExisted) {
+		try {
+			const current = registry.read(snapshot.policyKey);
+			if (current && Object.keys(current).length === 0) registry.remove(snapshot.policyKey);
+		} catch (error) {
+			errors.push(error.message);
+		}
+	}
+	return errors;
+}
+
+function writeClaudeCode(cfg, log, client) {
+	const defaultModel = pickDefaultModel(cfg);
+	if (!defaultModel) throw new Error('没有可写入 Claude Code 的模型');
+	const base = String(cfg.anthropicBase || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '').replace(/\/+$/, '');
+	if (!base) throw new Error('缺少 Anthropic 服务地址');
+	const policyKey = client.policyKey;
+	const backupFile = client.policyBackupFile;
+	const registry = claudeCodeRegistry;
+	const managed = registry.read(client.managedPolicyKey);
+	if (managed && Object.keys(managed).length) {
+		throw new Error('检测到 HKLM 机器级 Claude 管理策略，用户级配置不会生效；请先由管理员调整策略');
+	}
+	const current = registry.read(policyKey);
+	const attemptSnapshot = snapshotClaudeValues(policyKey, current);
+	createClaudeBackup(backupFile, policyKey, current);
+	const models = [...new Set([defaultModel, ...cfg.models.filter((id) => id !== defaultModel)])];
+	const next = {
+		inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
+		inferenceCredentialKind: { type: 'REG_SZ', data: 'static' },
+		inferenceGatewayBaseUrl: { type: 'REG_SZ', data: base },
+		inferenceGatewayApiKey: { type: 'REG_SZ', data: cfg.apiKey },
+		inferenceGatewayAuthScheme: { type: 'REG_SZ', data: 'bearer' },
+		inferenceModels: { type: 'REG_SZ', data: JSON.stringify(models) },
+	};
+	try {
+		for (const name of CLAUDE_POLICY_NAMES) registry.write(policyKey, name, next[name]);
+	} catch (error) {
+		const rollbackErrors = restoreClaudeSnapshot(registry, attemptSnapshot);
+		throw new Error(`${error.message}；${rollbackErrors.length ? `原策略恢复失败：${rollbackErrors.join('；')}` : '已恢复原策略'}`);
+	}
+	log(`已备份 Claude 用户级策略到 ${path.basename(backupFile)}`);
+	log(`已写入 ${models.length} 个模型，默认模型：${defaultModel}`);
+	log('已配置 Anthropic Messages 网关（Bearer，Windows 用户托管策略）；Claude Desktop 完全重启后生效。');
+	return { ok: true };
+}
+
+function rollbackClaudeCode(log, client) {
+	const snapshot = readClaudeBackup(client.policyBackupFile, client.policyKey);
+	if (!snapshot) {
+		log('没有找到需要回滚的 Claude Code 策略备份。');
+		return { ok: true };
+	}
+	const errors = restoreClaudeSnapshot(claudeCodeRegistry, snapshot);
+	if (errors.length) throw new Error(errors.join('；'));
+	log('Claude Code 用户级策略已按原始类型和值回滚。');
+	return { ok: true };
+}
+
 /* ---------- 分发 ----------
  * needsClosed：该客户端配置存在 SQLite 数据库中，写入前必须完全退出。
  *   运行中的客户端会在退出时用内存状态回写，覆盖我们的修改；并发写还有损坏风险。
@@ -2766,7 +3314,16 @@ const WRITERS = {
 	qwenwork: { apply: writeQwenWork, rollback: rollbackQwenWork, needsClosed: true },
 	autoclaw: { apply: writeAutoClaw, rollback: rollbackAutoClaw, needsClosed: true },
 	autoclaw2: { apply: writeAutoClaw2, rollback: rollbackAutoClaw2, needsClosed: true },
+	easyclaw: { apply: writeEasyClaw, rollback: rollbackEasyClaw, needsClosed: true },
+	teleagent: { apply: writeTeleAgent, rollback: rollbackTeleAgent },
+	ima: { apply: writeIma, rollback: rollbackIma },
 	kimi: { apply: writeKimi, rollback: rollbackKimi, needsClosed: true },
+	cline: { apply: writeCline, rollback: rollbackCline, needsClosed: true },
+	opencode: { apply: writeOpenCode, rollback: rollbackOpenCode },
+	claudecode: { apply: writeClaudeCode, rollback: rollbackClaudeCode, needsClosed: true },
+	marvis: { apply: writeMarvis, rollback: rollbackMarvis },
+	lobsterai: { apply: writeLobsterAi, rollback: rollbackLobsterAi, needsClosed: true },
+	aionclaw: { apply: writeAionClaw, rollback: rollbackAionClaw, needsClosed: true },
 	zcode: { apply: writeZCode, rollback: rollbackZCode, needsClosed: true },
 	codex: { apply: writeCodex, rollback: rollbackCodex, needsClosed: true },
 };
@@ -2882,5 +3439,11 @@ module.exports = {
 	codexCatalogWithout,
 	codexCatalogIsOursOnly,
 	setKimiSafeStorage,
+	setMarvisSafeStorage,
+	setMarvisSessionFactory,
 	setAutoClaw2SafeStorage,
+	setImaSafeStorage,
+	setImaUiRunner,
+	setClaudeCodeRegistry,
+	setClaudeCodeSafeStorage,
 };

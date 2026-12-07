@@ -15,6 +15,7 @@ import { describe, it, expect } from 'vitest';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const html = fs.readFileSync(path.join(here, '..', 'renderer', 'index.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(here, '..', 'renderer', 'app.js'), 'utf8');
+const workerJs = fs.readFileSync(path.join(here, '..', '..', 'src', 'index.js'), 'utf8');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -94,7 +95,7 @@ const cnt = (dom) => dom.window.document.querySelector('#modelCnt2').textContent
 const chips = (dom) => Array.from(dom.window.document.querySelectorAll('#modelChips .chip')).map((el) => el.textContent);
 
 describe('模型列表自动刷新', () => {
-	it('本地已缓存旧列表时，启动仍会重新拉取并覆盖（回归 v1.0.13 缺陷）', async () => {
+	it('在线刷新覆盖旧缓存，同时过滤非白名单与不可用模型', async () => {
 		const dom = await mount({
 			cached: [{ id: 'glm-5.2' }],
 			server: [
@@ -102,30 +103,42 @@ describe('模型列表自动刷新', () => {
 				{ id: 'glm-5.2' },
 				{ id: 'claude-opus-5-5' },
 				{ id: 'gemini-3.8-flash' },
-				{ id: 'unavailable-model', available: false },
+				{ id: 'MiniMax-M4' },
+				{ id: 'glm-5.3', available: false },
+				{ id: 'future-codeb-model' },
 			],
 		});
-		await waitFor(() => cnt(dom) === '4');
-		expect(cnt(dom)).toBe('4');
-		expect(chips(dom)).toContain('claude-opus-5-5');
-		expect(chips(dom)).toContain('gemini-3.8-flash');
-		/* available:false 的模型不进入可用列表 */
-		expect(chips(dom)).not.toContain('unavailable-model');
+		await waitFor(() => cnt(dom) === '3');
+		expect(cnt(dom)).toBe('3');
+		expect(chips(dom)).toEqual(['claude-opus-5-5', 'gemini-3.8-flash', 'MiniMax-M4']);
+		expect(chips(dom)).not.toContain('codeb-auto');
+		expect(chips(dom)).not.toContain('glm-5.2');
+		expect(chips(dom)).not.toContain('glm-5.3');
+		expect(chips(dom)).not.toContain('future-codeb-model');
 		/* 刷新结果写回本地，下次启动前也是最新的 */
 		expect(dom.saved.length).toBeGreaterThan(0);
-		expect(dom.saved[dom.saved.length - 1].models.map((m) => m.id)).toContain('gemini-3.8-flash');
+		expect(dom.saved[dom.saved.length - 1].models.map((m) => m.id)).toEqual(['claude-opus-5-5', 'gemini-3.8-flash', 'MiniMax-M4']);
 		dom.window.close();
 	});
 
-	it('服务端不可达时回退到本地缓存列表，不清空', async () => {
+	it('服务端不可达时仅保留本地缓存中的白名单模型', async () => {
 		const dom = await mount({
-			cached: [{ id: 'glm-5.2' }, { id: 'codeb-auto' }],
+			cached: [{ id: 'glm-5.2' }, { id: 'codeb-auto' }, { id: 'glm-5.3' }],
 			server: null,
 			fail: true,
 		});
 		await sleep(120);
-		expect(cnt(dom)).toBe('2');
-		expect(chips(dom)).toContain('glm-5.2');
+		expect(cnt(dom)).toBe('1');
+		expect(chips(dom)).toEqual(['glm-5.3']);
 		dom.window.close();
+	});
+	it('桌面端与服务端使用同一份精确白名单', () => {
+		const ids = (source) => {
+			const match = source.match(/const CURATED_MODEL_IDS = new Set\(\[([\s\S]*?)\]\)/);
+			expect(match).toBeTruthy();
+			return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+		};
+		expect(ids(appJs)).toEqual(ids(workerJs));
+		expect(ids(appJs)).toHaveLength(40);
 	});
 });

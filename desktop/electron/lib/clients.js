@@ -22,7 +22,7 @@ const APP_PATH_ROOTS = [
 ];
 
 /**
- * 支持的客户端清单（17 项，全部为**桌面客户端**）
+ * 支持的客户端清单（26 项，全部为**桌面客户端**）
  *
  * 产品定位：一键配置面向桌面客户端，不含 CLI 工具（Codex CLI 不配置——它属于终端工具，
  * 但同名产品的 Codex 桌面版（MSIX 包 OpenAI.Codex，开始菜单显示为 ChatGPT）在清单内；
@@ -105,6 +105,15 @@ const BRAND_ICONS = {
 	'wb-cn': 'workbuddy',
 	autoclaw: 'autoclaw',
 	autoclaw2: 'autoclaw2',
+	easyclaw: 'easyclaw',
+	teleagent: 'teleagent',
+	ima: 'ima',
+	cline: 'cline',
+	opencode: 'opencode',
+	'claude-code': 'claude-code',
+	marvis: 'marvis',
+	lobsterai: 'lobsterai',
+	aionclaw: 'aionclaw',
 	zcode: 'zcode',
 	cursor: 'cursor',
 	codex: 'codex',
@@ -267,11 +276,101 @@ const CLIENTS = [
 		requireExe: true,
 	},
 	{
+		id: 'easyclaw', name: 'EasyClaw', variant: '桌面版', vendor: '灵豹智能', site: 'easyclaw.cn',
+		glyph: 'E', accent: '#ff4d24', mode: 'auto', writer: 'easyclaw', provider: 'openai',
+		trayApp: true,
+		appDirs: [path.join('@cfmind', 'easyclaw')],
+		exeNames: ['easyclaw.exe'],
+		homeDir: '.easyclaw',
+		requireExe: true,
+	},
+	{
+		id: 'teleagent', name: 'TeleAgent', variant: '桌面版', vendor: '中国电信', site: 'teleai.com.cn',
+		glyph: 'T', accent: '#2563eb', mode: 'auto', writer: 'teleagent', provider: 'openai',
+		appDirs: ['TeleAgent'],
+		exeNames: ['TeleAgent.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		requireExe: true,
+		teleagentBackupFile: path.join(HOME, '.ccb', 'teleagent-backup.json'),
+		teleagentStateFile: path.join(HOME, '.ccb', 'teleagent-state.json'),
+	},
+	{
+		id: 'ima', name: 'ima', variant: '桌面版', vendor: '腾讯', site: 'ima.qq.com',
+		glyph: 'I', accent: '#6c5ce7', mode: 'auto', writer: 'ima', provider: 'openai',
+		exeNames: ['ima.copilot.exe'],
+		exeRequiredSibling: 'client_extension.dll',
+		requireExe: true,
+		imaBackupFile: path.join(HOME, '.ccb', 'ima-backup.json'),
+	},
+	{
 		id: 'kimi', name: 'Kimi', variant: '桌面版', vendor: '月之暗面', site: 'kimi.com',
 		glyph: 'K', accent: '#111827', mode: 'auto', writer: 'kimi', provider: 'openai',
 		trayApp: true,
 		appDirs: ['kimi-desktop'],
 		exeNames: ['Kimi.exe'],
+		requireExe: true,
+	},
+	{
+		id: 'cline', name: 'Cline', variant: '桌面版', vendor: 'Cline', site: 'cline.bot',
+		glyph: 'CL', accent: '#6c5ce7', mode: 'auto', writer: 'cline', provider: 'openai',
+		exeNames: ['cline-app.exe'],
+		homeDir: '.cline',
+		homeDirShared: true,
+		requireExe: true,
+	},
+	{
+		id: 'opencode', name: 'OpenCode', variant: '桌面版', vendor: 'Anomaly Innovations', site: 'opencode.ai',
+		glyph: 'OC', accent: '#64748b', mode: 'auto', writer: 'opencode', provider: 'openai',
+		appDirs: ['ai.opencode.desktop'],
+		exeNames: ['OpenCode.exe'],
+		homeDir: '.config/opencode',
+		homeDirShared: true,
+		requireExe: true,
+	},
+	{
+		/* Code 标签页由 Claude Desktop 承载；原生 CLI 也可能叫 claude.exe，
+		 * 只有旁边带 Electron resources/app.asar 的才是桌面程序。 */
+		id: 'claude-code', name: 'Claude Code', variant: '桌面版', vendor: 'Anthropic', site: 'claude.com',
+		glyph: 'CC', accent: '#d97757', mode: 'auto', writer: 'claudecode', provider: 'anthropic',
+		appDirs: ['Claude', 'Claude-3p'],
+		exeNames: ['claude.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		homeDir: '.claude',
+		homeDirShared: true,
+		requireExe: true,
+		policyKey: 'HKCU\\SOFTWARE\\Policies\\Claude',
+		managedPolicyKey: 'HKLM\\SOFTWARE\\Policies\\Claude',
+		policyBackupFile: path.join(HOME, '.ccb', 'claude-code-policy-backup.json'),
+		appx: {
+			name: 'Claude', familyName: 'Claude_pzs8sxrjxfjjc', exe: 'claude.exe', readManifest: true,
+			requiredSibling: path.join('resources', 'app.asar'),
+		},
+	},
+	{
+		id: 'marvis', name: 'Marvis', variant: '桌面版', vendor: '腾讯', site: 'marvis.qq.com',
+		glyph: 'M', accent: '#111111', mode: 'auto', writer: 'marvis', provider: 'openai',
+		appDirs: [path.join('Tencent', 'Marvis')],
+		exeNames: ['Marvis.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		requireExe: true,
+		marvisBackupFile: path.join(HOME, '.ccb', 'marvis-models-backup.json'),
+	},
+	{
+		id: 'lobsterai', name: 'LobsterAI', variant: '桌面版', vendor: '网易有道', site: 'lobsterai.youdao.com',
+		glyph: 'L', accent: '#ff4d24', mode: 'auto', writer: 'lobsterai', provider: 'openai',
+		trayApp: true,
+		appDirs: ['LobsterAI'],
+		exeNames: ['LobsterAI.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		requireExe: true,
+	},
+	{
+		id: 'aionclaw', name: 'AionClaw', variant: '桌面版', vendor: '杭州趣猿', site: 'www.aionclaw.com',
+		glyph: 'A', accent: '#ef5b3f', mode: 'auto', writer: 'aionclaw', provider: 'openai',
+		trayApp: true,
+		appDirs: ['AionClaw'],
+		exeNames: ['AionClaw.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
 		requireExe: true,
 	},
 	{
@@ -310,6 +409,11 @@ function exists(p) {
 
 function isDir(p) {
 	try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
+
+function exeAccept(c) {
+	if (!c.exeRequiredSibling) return null;
+	return (exe) => exists(path.join(path.dirname(exe), c.exeRequiredSibling));
 }
 
 function whereCmd(exe) {
@@ -453,8 +557,8 @@ function startMenuTargets() {
 }
 
 /** 在目录里按 exeNames 找可执行文件（含浅层子目录，如 Qoder CN 的 .qoder-versions\0.3.3\） */
-function findExeDeep(dir, exeNames, depth = 3) {
-	const direct = findExeInDir(dir, exeNames);
+function findExeDeep(dir, exeNames, depth = 3, accept = null) {
+	const direct = findExeInDir(dir, exeNames, accept);
 	if (direct) return direct;
 	if (depth <= 0) return null;
 	let entries;
@@ -465,25 +569,25 @@ function findExeDeep(dir, exeNames, depth = 3) {
 	}
 	for (const e of entries) {
 		if (!e.isDirectory()) continue;
-		const hit = findExeDeep(path.join(dir, e.name), exeNames, depth - 1);
+		const hit = findExeDeep(path.join(dir, e.name), exeNames, depth - 1, accept);
 		if (hit) return hit;
 	}
 	return null;
 }
 
 /** 依次从 App Paths → 开始菜单快捷方式 → 卸载表 DisplayIcon → 卸载表安装目录里找 exe */
-function findExeEverywhere(exeNames) {
+function findExeEverywhere(exeNames, accept = null) {
 	for (const name of exeNames || []) {
 		const p = regQueryExe(name);
-		if (p) return p;
+		if (p && (!accept || accept(p))) return p;
 	}
 	const wanted = (exeNames || []).map((n) => n.toLowerCase());
 	for (const t of startMenuTargets()) {
-		if (wanted.includes(path.basename(t.target).toLowerCase()) && exists(t.target)) return t.target;
+		if (wanted.includes(path.basename(t.target).toLowerCase()) && exists(t.target) && (!accept || accept(t.target))) return t.target;
 	}
 	for (const e of uninstallEntries()) {
 		const icon = (e.displayIcon || '').replace(/,\s*-?\d+\s*$/, '').replace(/^"|"$/g, '');
-		if (icon && wanted.includes(path.basename(icon).toLowerCase()) && exists(icon)) return icon;
+		if (icon && wanted.includes(path.basename(icon).toLowerCase()) && exists(icon) && (!accept || accept(icon))) return icon;
 	}
 	for (const e of uninstallEntries()) {
 		for (const raw of [e.displayIcon, e.installLocation]) {
@@ -492,7 +596,7 @@ function findExeEverywhere(exeNames) {
 			/* DisplayIcon 常见两种：直接指向 exe（WorkBuddy），或指向 uninstallerIcon.ico
 			 * 这类图标文件（ZCode / Qoder / Qoder CN）——后者要取其所在目录再找 exe */
 			const dir = isDir(p) ? p : path.dirname(p);
-			const hit = findExeDeep(dir, exeNames);
+			const hit = findExeDeep(dir, exeNames, 3, accept);
 			if (hit) return hit;
 		}
 	}
@@ -514,24 +618,27 @@ function appxInfo(spec) {
 	if (appxCache.has(spec.name)) return appxCache.get(spec.name);
 	let info = null;
 	try {
+		const query = spec.readManifest
+			? `$p = Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1; if ($p) { $a = (Get-AppxPackageManifest -Package $p.PackageFullName).Package.Applications.Application | Select-Object -First 1; [PSCustomObject]@{ PackageFamilyName = $p.PackageFamilyName; InstallLocation = $p.InstallLocation; AppId = $a.Id; Executable = $a.Executable } | ConvertTo-Json -Compress }`
+			: `Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1 PackageFamilyName,InstallLocation | ConvertTo-Json -Compress`;
 		const r = spawnSync(
 			'powershell',
-			[
-				'-NoProfile', '-NonInteractive', '-Command',
-				`Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1 PackageFamilyName,InstallLocation | ConvertTo-Json -Compress`,
-			],
+			['-NoProfile', '-NonInteractive', '-Command', query],
 			{ encoding: 'utf8', timeout: 10000, windowsHide: true }
 		);
 		if (r.status === 0 && r.stdout && r.stdout.trim()) {
 			const j = JSON.parse(r.stdout.trim());
-			if (j && j.PackageFamilyName) {
+			if (j && j.PackageFamilyName && (!spec.familyName || j.PackageFamilyName === spec.familyName)) {
 				const dir = j.InstallLocation || '';
-				const exe = spec.exe && dir ? path.join(dir, spec.subdir || '', spec.exe) : null;
+				const relativeExe = j.Executable || (spec.exe ? path.join(spec.subdir || '', spec.exe) : null);
+				const exe = relativeExe && dir ? path.join(dir, relativeExe) : null;
+				const accepted = exe && exists(exe)
+					&& (!spec.requiredSibling || exists(path.join(path.dirname(exe), spec.requiredSibling)));
 				info = {
 					familyName: j.PackageFamilyName,
-					aumid: j.PackageFamilyName + '!App',
+					aumid: j.PackageFamilyName + '!' + (j.AppId || 'App'),
 					installLocation: dir || null,
-					exe: exe && exists(exe) ? exe : null,
+					exe: accepted ? exe : null,
 				};
 			}
 		}
@@ -556,15 +663,15 @@ function regQueryInstallLocation(names) {
 }
 
 /** 在安装目录里找可执行文件 */
-function findExeInDir(dir, exeNames) {
+function findExeInDir(dir, exeNames, accept = null) {
 	for (const name of exeNames || []) {
 		const p = path.join(dir, name);
-		if (exists(p)) return p;
+		if (exists(p) && (!accept || accept(p))) return p;
 	}
 	return null;
 }
 
-function detectAppDirs(names, exeNames) {
+function detectAppDirs(names, exeNames, accept = null) {
 	const found = [];
 	for (const dir of names) {
 		const userData = path.join(APPDATA, dir);
@@ -574,13 +681,13 @@ function detectAppDirs(names, exeNames) {
 				path.join(root, dir, `${dir}.exe`),
 				path.join(root, dir, `${dir.replace(/\s+/g, '')}.exe`),
 			];
-			exe = candidates.find(exists) || null;
+			exe = candidates.find((p) => exists(p) && (!accept || accept(p))) || null;
 			if (exe) break;
 		}
 		if (!exe) {
 			/* 安装目录名常与 userData 名不同（如 WorkBuddy 装在 F:\rhhj\WorkBuddy） */
 			const loc = regQueryInstallLocation([dir]);
-			if (loc) exe = findExeInDir(loc, exeNames);
+			if (loc) exe = findExeInDir(loc, exeNames, accept);
 		}
 		if (exists(userData) || exe) {
 			found.push({ dir, userData, exe });
@@ -599,8 +706,9 @@ function detectAppDirs(names, exeNames) {
  */
 function resolveCustomExe(c, custom) {
 	if (!custom || !exists(custom)) return null;
-	if (/\.exe$/i.test(custom)) return custom;
-	if (isDir(custom)) return findExeDeep(custom, c.exeNames || [], 3);
+	const accept = exeAccept(c);
+	if (/\.exe$/i.test(custom)) return !accept || accept(custom) ? custom : null;
+	if (isDir(custom)) return findExeDeep(custom, c.exeNames || [], 3, accept);
 	return null;
 }
 
@@ -622,12 +730,14 @@ function validateCustomPath(c, custom) {
 
 	if (isExe) {
 		const base = path.basename(custom).toLowerCase();
-		if (exeNames.includes(base)) return { matched: 'strong', reason: `程序名匹配 ${path.basename(custom)}`, exe: custom };
+		const accept = exeAccept(c);
+		if (exeNames.includes(base) && (!accept || accept(custom))) return { matched: 'strong', reason: `程序名匹配 ${path.basename(custom)}`, exe: custom };
+		if (exeNames.includes(base)) return { matched: 'none', reason: `${path.basename(custom)} 缺少桌面版组件，可能是同名 CLI`, exe: null };
 		return { matched: 'none', reason: `所选是 ${path.basename(custom)}，与 ${c.name} 的已知程序名（${(c.exeNames || []).join(' / ') || '无'}）不符`, exe: custom };
 	}
 
 	if (isDir(custom)) {
-		const exe = findExeDeep(custom, c.exeNames || [], 3);
+		const exe = findExeDeep(custom, c.exeNames || [], 3, exeAccept(c));
 		if (exe) return { matched: 'strong', reason: `在所选目录中找到 ${path.basename(exe)}`, exe };
 		/* 目录里有任意 .exe 但对不上名：可能是改名/便携版，提示核对而非拦截 */
 		let anyExe = null;
@@ -683,9 +793,10 @@ function detectOne(c, customPaths) {
 	}
 
 	if (c.exeNames) {
+		const accept = exeAccept(c);
 		for (const exeName of c.exeNames) {
 			const p = regQueryExe(exeName);
-			if (p) {
+			if (p && (!accept || accept(p))) {
 				result.installed = true;
 				result.evidence.push(`注册表：${p}`);
 				result.details.exePath = p;
@@ -695,7 +806,7 @@ function detectOne(c, customPaths) {
 	}
 
 	if (c.appDirs) {
-		const apps = detectAppDirs(c.appDirs, c.exeNames);
+		const apps = detectAppDirs(c.appDirs, c.exeNames, exeAccept(c));
 		if (apps.length) {
 			result.installed = true;
 			for (const a of apps) {
@@ -736,7 +847,7 @@ function detectOne(c, customPaths) {
 	/* 兜底：按可执行文件名去开始菜单快捷方式与卸载表里找真实安装位置。
 	 * 这一步专门解决「装在自定义目录（F:\rhhj\WorkBuddy 之类）」导致配置写得进、客户端却起不来的问题。 */
 	if (c.exeNames && !result.details.exePath && !(result.details.apps || []).some((a) => a.exe)) {
-		const p = findExeEverywhere(c.exeNames);
+		const p = findExeEverywhere(c.exeNames, exeAccept(c));
 		if (p) {
 			result.installed = true;
 			result.details.exePath = p;

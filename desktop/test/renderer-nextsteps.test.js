@@ -29,6 +29,30 @@ const CLIENTS = {
 		id: 'kimi', name: 'Kimi', variant: '桌面版', vendor: '月之暗面',
 		writer: 'kimi', provider: 'openai', installed: true, evidence: [], details: {},
 	},
+	'claude-code': {
+		id: 'claude-code', name: 'Claude Code', variant: '桌面版', vendor: 'Anthropic',
+		writer: 'claudecode', provider: 'anthropic', installed: true, evidence: [], details: {},
+	},
+	marvis: {
+		id: 'marvis', name: 'Marvis', variant: '桌面版', vendor: '腾讯',
+		writer: 'marvis', provider: 'openai', installed: true, evidence: [], details: {},
+	},
+	teleagent: {
+		id: 'teleagent', name: 'TeleAgent', variant: '桌面版', vendor: '中国电信',
+		writer: 'teleagent', provider: 'openai', installed: true, evidence: [], details: {},
+	},
+	ima: {
+		id: 'ima', name: 'ima', variant: '桌面版', vendor: '腾讯',
+		writer: 'ima', provider: 'openai', installed: true, evidence: [], details: {},
+	},
+	lobsterai: {
+		id: 'lobsterai', name: 'LobsterAI', variant: '桌面版', vendor: '网易有道',
+		writer: 'lobsterai', provider: 'openai', installed: true, evidence: [], details: {},
+	},
+	aionclaw: {
+		id: 'aionclaw', name: 'AionClaw', variant: '桌面版', vendor: '杭州趣猿',
+		writer: 'aionclaw', provider: 'openai', installed: true, evidence: [], details: {},
+	},
 	zcode: {
 		id: 'zcode', name: 'ZCode', variant: '', vendor: '智谱',
 		writer: 'zcode', provider: 'openai', installed: true, evidence: [], details: {},
@@ -52,7 +76,7 @@ async function waitFor(fn, timeout = 5000) {
 	}
 }
 
-function makeCcb(client, applyResult) {
+function makeCcb(client, applyResult, applied = [], launches = []) {
 	return {
 		appInfo: async () => ({ version: '0.0.0-test', platform: 'win32' }),
 		auth: {
@@ -64,12 +88,12 @@ function makeCcb(client, applyResult) {
 		api: {
 			profile: async () => ({ user: { username: 'tester', credits: 10 } }),
 			models: async () => ({ models: [{ id: 'codeb-auto' }, { id: 'glm-5.3' }] }),
-			currentKey: async () => ({ key: { apiKey: 'sk-ccb-testkey' }, baseUrl: 'https://code.btluo.com/v1' }),
+			currentKey: async (provider) => ({ key: { apiKey: 'sk-ccb-testkey' }, ...(provider === 'anthropic' ? {} : { baseUrl: 'https://code.btluo.com/v1' }) }),
 			redeem: async () => ({}),
 		},
 		detectClients: async () => [client],
-		applyConfig: async () => applyResult,
-		launchClient: async () => ({ status: 'launched', message: '已启动' }),
+		applyConfig: async (id, config) => { applied.push({ id, config }); return applyResult; },
+		launchClient: async () => { launches.push(client.id); return { status: 'launched', message: '已启动' }; },
 		pickClientPath: async () => null,
 		setCustomPath: async () => ({ ok: false }),
 		clearCustomPath: async () => ({ ok: true }),
@@ -99,8 +123,10 @@ function makeCcb(client, applyResult) {
 async function mount(clientId, applyResult) {
 	const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
 	const { window } = dom;
+	dom.applied = [];
+	dom.launches = [];
 	window.HTMLElement.prototype.scrollIntoView = function () {};
-	window.ccb = makeCcb(CLIENTS[clientId], applyResult);
+	window.ccb = makeCcb(CLIENTS[clientId], applyResult, dom.applied, dom.launches);
 	window.eval(appJs);
 	await waitFor(() => window.document.querySelector('#viewMain').hidden === false);
 	return dom;
@@ -186,6 +212,167 @@ describe('一键配置完成后的后续步骤提示', () => {
 		expect(text).not.toContain('可稍后在「详情」中重试');
 		expect(text).not.toContain('打开即可使用');
 		expect(text).not.toContain('不需要再手动切换');
+		dom.window.close();
+	});
+
+	it('Claude Code 使用 Anthropic 根地址与专属教程，完成后提示 Code 标签页和旧对话切换', async () => {
+		const dom = await mount('claude-code', { ok: true, log: ['已写入 Claude 用户级策略'] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => textOf(doc.querySelector('#manualBody')).includes('Configure Third-Party Inference'));
+		expect(textOf(doc.querySelector('#manualKeyRow'))).toContain('https://code.btluo.com');
+		expect(textOf(doc.querySelector('#manualKeyRow'))).not.toContain('https://code.btluo.com/v1');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('Static API key');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('Bearer');
+		expect(doc.querySelector('#manualBody pre').textContent).toContain('["glm-5.3"]');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		expect(textOf(box)).toContain('Code 标签页');
+		expect(textOf(box)).toContain('已有对话');
+		expect(textOf(box)).toContain('用户托管策略');
+		expect(dom.applied).toHaveLength(1);
+		expect(dom.applied[0].config.apiBase).toBe('https://code.btluo.com');
+		expect(dom.applied[0].config.anthropicBase).toBe('https://code.btluo.com');
+		doc.querySelector('.detail-btn[data-detail="claude-code"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => !!doc.querySelector('#rollbackBtn'));
+		doc.querySelector('#rollbackBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => summary.style.display === 'none');
+		expect(summary.textContent).toBe('');
+		dom.window.close();
+	});
+
+	it('Marvis 配置后保留当前进程和首页模型，不做第二次启动', async () => {
+		const dom = await mount('marvis', { ok: true, keepRunning: true, log: ['已写入模型'] });
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		expect(dom.launches).toEqual([]);
+		expect(textOf(box)).toContain('下一次新建对话');
+		expect(textOf(box)).toContain('重启后');
+		expect(textOf(summary)).not.toContain('打开即可使用');
+		dom.window.close();
+	});
+
+	it('Marvis 默认模型未确认时显示真实 warning，不宣称可直接使用', async () => {
+		const dom = await mount('marvis', { ok: true, keepRunning: true, log: ['已写入模型'], warning: '模型已保存，但首页默认模型未能确认：选择器未就绪' });
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
+		expect(dom.launches).toEqual([]);
+		expect(textOf(box)).toContain('选择器未就绪');
+		expect(textOf(summary)).not.toContain('打开即可使用');
+		dom.window.close();
+	});
+
+	it('Marvis 手动教程给出完整 chat completions 地址和重启限制', async () => {
+		const dom = await mount('marvis', { ok: true, keepRunning: true, log: [] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#manualModal').hidden === false);
+		const text = textOf(doc.querySelector('#manualBody'));
+		expect(text).toContain('/v1/chat/completions');
+		expect(text).toContain('重启后');
+		expect(doc.querySelector('#manualKeyRow').textContent).toContain('https://code.btluo.com/v1');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await sleep(50);
+		dom.window.close();
+	});
+
+	it('TeleAgent 待登录时显示账号激活指引，不误称为账号云端模型', async () => {
+		const dom = await mount('teleagent', {
+			ok: false,
+			log: [],
+			error: '请先登录 TeleAgent 并完成账号激活，然后再执行一键配置',
+		});
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.fail'));
+		const text = textOf(box);
+		expect(text).toContain('TeleAgent 账号');
+		expect(text).toContain('官方配置服务要求账号已激活');
+		expect(text).toContain('写入前停止');
+		expect(text).not.toContain('自定义模型保存在客户端账号里');
+		dom.window.close();
+	});
+
+	it('LobsterAI 教程指定 Chat Completions，成功后说明主 Agent 与既有选择的边界', async () => {
+		const dom = await mount('lobsterai', { ok: true, log: ['已写入 CCB 供应商'] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => textOf(doc.querySelector('#manualBody')).includes('Chat Completions'));
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('添加自定义供应商');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('不要追加 /chat/completions');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		expect(textOf(box)).toContain('主 Agent');
+		expect(textOf(box)).toContain('已有对话和其他 Agent');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await sleep(50);
+		dom.window.close();
+	});
+
+	it('AionClaw 教程指定个人模型与 Chat Completions，成功后说明默认继承和独立选择边界', async () => {
+		const dom = await mount('aionclaw', { ok: true, log: ['已写入 CCB 供应商'] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => textOf(doc.querySelector('#manualBody')).includes('Chat Completions'));
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('个人模型');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('不要追加 /chat/completions');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		expect(textOf(box)).toContain('全局默认模型');
+		expect(textOf(box)).toContain('未单独设置模型的 Agent');
+		expect(textOf(box)).toContain('已有对话的独立模型覆盖');
+		await sleep(50);
+		dom.window.close();
+	});
+
+	it('ima 教程使用完整聊天地址，成功后说明两个首选模型且不重复启动', async () => {
+		const dom = await mount('ima', { ok: true, keepRunning: true, log: ['已通过官方模型设置写入 CCB 模型'] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => textOf(doc.querySelector('#manualBody')).includes('问问ima'));
+		expect(doc.querySelector('#manualKeyRow').textContent).toContain('https://code.btluo.com/v1/chat/completions');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('完整的 OpenAI Chat Completions 地址');
+		expect(textOf(doc.querySelector('#manualBody'))).toContain('我的copilot');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		expect(textOf(box)).toContain('两个首选模型均已设置');
+		expect(textOf(box)).toContain('知识库和既有会话保持不变');
+		expect(textOf(summary)).not.toContain('打开即可使用');
+		expect(dom.launches).toEqual([]);
+		expect(dom.applied[0].config.apiBase).toBe('https://code.btluo.com/v1');
+		dom.window.close();
+	});
+
+	it('ima 同名用户模型被保留时显示真实 warning，不提示已经自动生效', async () => {
+		const dom = await mount('ima', {
+			ok: true, keepRunning: true, log: [],
+			warning: 'ima 已有 1 个同名自定义模型，已保留且未覆盖',
+		});
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
+		expect(textOf(box)).toContain('部分同名模型未由 CCB 接管');
+		expect(textOf(box)).toContain('已保留且未覆盖');
+		expect(textOf(summary)).not.toContain('打开即可使用');
+		expect(textOf(summary)).not.toContain('可稍后在「详情」中重试');
+		dom.window.close();
+	});
+
+	it('ima 未登录时提示登录 ima 账号后重跑一键配置', async () => {
+		const dom = await mount('ima', { ok: false, log: [], error: 'ima 未登录，请先登录后重试' });
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.fail'));
+		expect(textOf(box)).toContain('ima 账号');
+		expect(textOf(box)).toContain('先在客户端登录');
+		expect(textOf(box)).toContain('一键配置并启动');
 		dom.window.close();
 	});
 

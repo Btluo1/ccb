@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 const require = createRequire(import.meta.url);
 const writers = require('../electron/lib/writers');
 const { CLIENTS } = require('../electron/lib/clients');
+const { parse: parseJsonc } = require('jsonc-parser');
 
 /* 清单里的原始配置目录：patchClient 会在用例内改写 CLIENTS，
  * 需要断言「产品真实目录」的用例必须读这份模块加载时留下的快照。 */
@@ -76,6 +77,8 @@ const REAL_FILES = [
 	path.join(os.homedir(), '.qwenworkcn', '.models', 'default'),
 	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.json'),
 	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.runtime.json'),
+	path.join(os.homedir(), '.easyclaw', 'easyclaw.json'),
+	path.join(os.homedir(), '.easyclaw', 'easyclaw.json.ccb.bak'),
 	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw', 'settings.json'),
 	path.join(os.homedir(), '.qoder-cn', 'settings.json'),
 	path.join(os.homedir(), '.codebuddy', 'settings.json'),
@@ -86,9 +89,19 @@ const REAL_FILES = [
 	path.join(os.homedir(), '.workbuddy-ai', 'models.json'),
 	path.join(os.homedir(), '.workbuddy-ai', 'settings.json'),
 	path.join(os.homedir(), '.workbuddy-ai', 'ccb-workbuddy-gui.json'),
+	path.join(os.homedir(), '.cline', 'data', 'settings', 'providers.json'),
+	path.join(os.homedir(), '.config', 'opencode', 'opencode.json'),
+	path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc'),
 	path.join(os.homedir(), '.codex', 'config.toml'),
 	path.join(os.homedir(), '.codex', 'models.json'),
 	path.join(os.homedir(), '.ccb', 'codex-apply.json'),
+	path.join(os.homedir(), '.ccb', 'claude-code-policy-backup.json'),
+	path.join(os.homedir(), '.ccb', 'marvis-models-backup.json'),
+	path.join(os.homedir(), '.ccb', 'teleagent-backup.json'),
+	path.join(os.homedir(), '.ccb', 'teleagent-state.json'),
+	path.join(os.homedir(), '.ccb', 'ima-backup.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite.ccb.bak'),
 ];
 
 function realSnapshot() {
@@ -522,6 +535,430 @@ describe('WorkBuddy AI（国际版）配置写入/回滚往返', () => {
 		expect((await rollbackConfig('wb-intl')).ok).toBe(true);
 		expect(fs.existsSync(modelsFile)).toBe(false);
 		expect(fs.existsSync(settingsFile)).toBe(false);
+	});
+});
+
+describe('OpenCode 桌面版 JSON/JSONC 写入与回滚', () => {
+	const registration = { ...CLIENTS.find((c) => c.id === 'opencode') };
+	const root = path.join(TMP, 'opencode');
+	const jsonFile = path.join(root, 'opencode.json');
+	const jsoncFile = path.join(root, 'opencode.jsonc');
+	let restoreClient;
+	let savedConfigDir;
+	let guard;
+
+	beforeEach(() => {
+		cleanTmp();
+		guard = realSnapshot();
+		restoreClient = patchClient('opencode', { homeDir: '.ccb-test-tmp/opencode' });
+		savedConfigDir = process.env.OPENCODE_CONFIG_DIR;
+		delete process.env.OPENCODE_CONFIG_DIR;
+	});
+	afterEach(() => {
+		try {
+			expect(realSnapshot()).toBe(guard);
+		} finally {
+			restoreClient();
+			if (savedConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+			else process.env.OPENCODE_CONFIG_DIR = savedConfigDir;
+			cleanTmp();
+		}
+	});
+
+	function write(file, text) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	function read(file) {
+		return parseJsonc(fs.readFileSync(file, 'utf8'));
+	}
+
+	it('注册信息要求真实桌面程序，共享配置目录不能单独证明已安装', () => {
+		expect(registration).toMatchObject({
+			writer: 'opencode',
+			exeNames: ['OpenCode.exe'],
+			homeDir: '.config/opencode',
+			homeDirShared: true,
+			requireExe: true,
+		});
+	});
+
+	it('真实旧版 provider.codeb 原地更新，JSONC 最后层覆盖默认模型且双文件可逆', async () => {
+		const originalJson = `{
+  // global comment
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "codeb": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Codeb Relay",
+      "options": {
+        "apiKey": "old-key",
+        "baseURL": "https://old.example/v1", // endpoint comment
+        "headers": { "X-Keep": "yes" },
+      },
+      "models": {
+        "stale": { "name": "Stale" },
+        "model-a": { "name": "Custom A" }, // model comment
+      },
+      "unknown": { "keep": true }
+    },
+    "other": { "npm": "other-package", "options": { "apiKey": "keep-other-key" } }
+  },
+  "model": "other/json",
+  "otherSetting": { "keep": true }
+}
+`;
+		const originalJsonc = `{
+  // last layer wins
+  "$schema": "https://opencode.ai/config.json",
+  "model": "other/jsonc",
+  "unrelated": true,
+}
+`;
+		write(jsonFile, originalJson);
+		write(jsoncFile, originalJsonc);
+		const result = await applyConfig('opencode', { ...CFG, defaultModel: 'model-b' });
+		expect(result.ok).toBe(true);
+		expect(fs.readFileSync(jsonFile + '.bak', 'utf8')).toBe(originalJson);
+		expect(fs.readFileSync(jsoncFile + '.bak', 'utf8')).toBe(originalJsonc);
+
+		const data = read(jsonFile);
+		const provider = data.provider.codeb;
+		expect(data.providers).toBeUndefined();
+		expect(provider.name).toBe('Codeb Relay');
+		expect(provider.npm).toBe('@ai-sdk/openai-compatible');
+		expect(provider.options).toMatchObject({ baseURL: CFG.apiBase, apiKey: CFG.apiKey });
+		expect(provider.options.headers).toEqual({ 'X-Keep': 'yes' });
+		expect(provider.unknown).toEqual({ keep: true });
+		expect(Object.keys(provider.models).sort()).toEqual([...CFG.models].sort());
+		expect(provider.models['model-a'].name).toBe('Custom A');
+		expect(data.provider.other.options.apiKey).toBe('keep-other-key');
+		expect(data.model).toBe('other/json');
+		expect(data.otherSetting).toEqual({ keep: true });
+		expect(read(jsoncFile).model).toBe('codeb/model-b');
+		expect(read(jsoncFile).unrelated).toBe(true);
+		const jsonText = fs.readFileSync(jsonFile, 'utf8');
+		expect(jsonText).toContain('// global comment');
+		expect(jsonText).toContain('// endpoint comment');
+		expect(jsonText).toContain('// model comment');
+		expect(fs.readFileSync(jsoncFile, 'utf8')).toContain('// last layer wins');
+
+		expect((await rollbackConfig('opencode')).ok).toBe(true);
+		expect(fs.readFileSync(jsonFile, 'utf8')).toBe(originalJson);
+		expect(fs.readFileSync(jsoncFile, 'utf8')).toBe(originalJsonc);
+	});
+
+	it('全新安装写新版 providers.codeb，回滚删除新建文件', async () => {
+		expect((await applyConfig('opencode', CFG)).ok).toBe(true);
+		expect(fs.existsSync(jsoncFile)).toBe(false);
+		const data = read(jsonFile);
+		expect(data.model).toBe('codeb/model-a');
+		expect(data.providers.codeb).toMatchObject({
+			name: 'CCB',
+			package: '@opencode/ai/providers/openai-compatible',
+			settings: { baseURL: CFG.apiBase, apiKey: CFG.apiKey },
+		});
+		expect(Object.keys(data.providers.codeb.models)).toEqual(CFG.models);
+		expect((await rollbackConfig('opencode')).ok).toBe(true);
+		expect(fs.existsSync(jsonFile)).toBe(false);
+	});
+
+	it('新版 JSONC 保留注释、尾逗号、未知字段和其他供应商', async () => {
+		const original = `{
+  // retain this comment
+  "providers": {
+    "codeb": {
+      "package": "old-package",
+      "settings": { "baseURL": "https://old.example/v1", "apiKey": "old", "timeout": 123 },
+      "models": { "stale": { "name": "Stale" }, "model-a": { "name": "Keep A" } },
+      "custom": true,
+    },
+    "other": { "package": "other-package" },
+  },
+  "model": "codeb/stale",
+  "unrelated": { "keep": true },
+}
+`;
+		write(jsoncFile, original);
+		expect((await applyConfig('opencode', CFG)).ok).toBe(true);
+		const data = read(jsoncFile);
+		expect(data.providers.codeb.package).toBe('@opencode/ai/providers/openai-compatible');
+		expect(data.providers.codeb.settings.timeout).toBe(123);
+		expect(data.providers.codeb.custom).toBe(true);
+		expect(data.providers.codeb.models['model-a'].name).toBe('Keep A');
+		expect(data.providers.codeb.models.stale).toBeUndefined();
+		expect(data.providers.other).toEqual({ package: 'other-package' });
+		expect(data.model).toBe('codeb/model-a');
+		expect(data.unrelated).toEqual({ keep: true });
+		expect(fs.readFileSync(jsoncFile, 'utf8')).toContain('// retain this comment');
+		expect((await rollbackConfig('opencode')).ok).toBe(true);
+		expect(fs.readFileSync(jsoncFile, 'utf8')).toBe(original);
+	});
+
+	it('同一文件或跨文件存在重复 codeb 时拒绝写入且不创建备份', async () => {
+		const cases = [
+			['{"provider":{"codeb":{}}}', '{"providers":{"codeb":{}}}'],
+			['{"provider":{"codeb":{}},"providers":{"codeb":{}}}', null],
+		];
+		for (const [json, jsonc] of cases) {
+			fs.rmSync(root, { recursive: true, force: true });
+			write(jsonFile, json);
+			if (jsonc !== null) write(jsoncFile, jsonc);
+			const result = await applyConfig('opencode', CFG);
+			expect(result.ok).toBe(false);
+			expect(result.error).toContain('多个');
+			expect(fs.readFileSync(jsonFile, 'utf8')).toBe(json);
+			if (jsonc !== null) expect(fs.readFileSync(jsoncFile, 'utf8')).toBe(jsonc);
+			expect(fs.existsSync(jsonFile + '.bak')).toBe(false);
+			expect(fs.existsSync(jsoncFile + '.bak')).toBe(false);
+		}
+	});
+
+	it('malformed JSON、非对象根节点和错误供应商形状均不落盘', async () => {
+		for (const source of ['{', '[]', '{"provider":[]}']) {
+			fs.rmSync(root, { recursive: true, force: true });
+			write(jsonFile, source);
+			const result = await applyConfig('opencode', CFG);
+			expect(result.ok).toBe(false);
+			expect(fs.readFileSync(jsonFile, 'utf8')).toBe(source);
+			expect(fs.existsSync(jsonFile + '.bak')).toBe(false);
+			expect(fs.existsSync(jsoncFile)).toBe(false);
+		}
+	});
+
+	it('OPENCODE_CONFIG_DIR 隔离生效，非法默认模型回退到清单首项', async () => {
+		const override = path.join(TMP, 'opencode-override');
+		process.env.OPENCODE_CONFIG_DIR = override;
+		expect((await applyConfig('opencode', { ...CFG, defaultModel: 'not-listed' })).ok).toBe(true);
+		const overrideFile = path.join(override, 'opencode.json');
+		expect(read(overrideFile).model).toBe('codeb/model-a');
+		expect(fs.existsSync(jsonFile)).toBe(false);
+		expect((await rollbackConfig('opencode')).ok).toBe(true);
+		expect(fs.existsSync(overrideFile)).toBe(false);
+	});
+
+	it('备份丢失时只清理 CCB，保留其他供应商、设置和注释', async () => {
+		write(jsonFile, `{
+  // user setting
+  "providers": {
+    "codeb": { "package": "old", "settings": {}, "models": {} },
+    "other": { "package": "other-package", "settings": { "apiKey": "keep-other-key" } }
+  },
+  "model": "other/model",
+  "unrelated": { "keep": true }
+}
+`);
+		expect((await applyConfig('opencode', CFG)).ok).toBe(true);
+		fs.rmSync(jsonFile + '.bak');
+		expect((await rollbackConfig('opencode')).ok).toBe(true);
+		const data = read(jsonFile);
+		expect(data.providers.codeb).toBeUndefined();
+		expect(data.providers.other.settings.apiKey).toBe('keep-other-key');
+		expect(data.model).toBeUndefined();
+		expect(data.unrelated).toEqual({ keep: true });
+		expect(fs.readFileSync(jsonFile, 'utf8')).toContain('// user setting');
+	});
+});
+
+describe('Claude Code 桌面版策略写入与精确回滚', () => {
+	const registration = { ...CLIENTS.find((c) => c.id === 'claude-code') };
+	const userKey = 'HKCU\\CCB-TEST\\Policies\\Claude';
+	const machineKey = 'HKLM\\CCB-TEST\\Policies\\Claude';
+	const backupFile = path.join(TMP, 'claude-code-policy-backup.json');
+	let restoreClient;
+	let guard;
+	let registry;
+	let roots;
+	let writes;
+
+	function seed(root, values) {
+		roots.set(root, new Map(Object.entries(values).map(([name, value]) => [name, { ...value }])));
+	}
+	function read(root) {
+		return roots.has(root) ? Object.fromEntries([...roots.get(root)].map(([name, value]) => [name, { ...value }])) : null;
+	}
+
+	beforeEach(() => {
+		cleanTmp();
+		guard = realSnapshot();
+		restoreClient = patchClient('claude-code', { policyKey: userKey, managedPolicyKey: machineKey, policyBackupFile: backupFile });
+		roots = new Map();
+		writes = [];
+		registry = {
+			read,
+			write(root, name, value) {
+				writes.push({ root, name, value: { ...value } });
+				if (!roots.has(root)) roots.set(root, new Map());
+				roots.get(root).set(name, { ...value });
+			},
+			delete(root, name) {
+				if (roots.has(root)) roots.get(root).delete(name);
+			},
+			remove(root) { roots.delete(root); },
+		};
+		writers.setClaudeCodeRegistry(registry);
+		writers.setClaudeCodeSafeStorage(fakeKimiStorage);
+	});
+	afterEach(() => {
+		try {
+			expect(realSnapshot()).toBe(guard);
+		} finally {
+			writers.setClaudeCodeRegistry(null);
+			writers.setClaudeCodeSafeStorage(null);
+			restoreClient();
+			cleanTmp();
+		}
+	});
+
+	it('注册只认带 Electron 资源的桌面程序，共享 .claude 与同名 CLI 不算安装证据', () => {
+		expect(registration).toMatchObject({
+			writer: 'claudecode', provider: 'anthropic', requireExe: true,
+			homeDir: '.claude', homeDirShared: true,
+			exeNames: ['claude.exe'], exeRequiredSibling: path.join('resources', 'app.asar'),
+			appx: {
+				name: 'Claude', familyName: 'Claude_pzs8sxrjxfjjc', exe: 'claude.exe', readManifest: true,
+				requiredSibling: path.join('resources', 'app.asar'),
+			},
+		});
+		const dir = path.join(TMP, 'claude-app');
+		const exe = path.join(dir, 'claude.exe');
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(exe, 'cli fixture');
+		const clients = require('../electron/lib/clients');
+		expect(clients.resolveCustomExe(registration, exe)).toBe(null);
+		expect(clients.validateCustomPath(registration, exe).matched).toBe('none');
+		const { findLaunchExe } = require('../electron/lib/launcher');
+		expect(findLaunchExe(registration, { details: { customPath: exe, pathMatched: 'none' } })).toBe(null);
+		fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'resources', 'app.asar'), 'desktop fixture');
+		expect(clients.resolveCustomExe(registration, exe)).toBe(exe);
+		expect(clients.validateCustomPath(registration, exe).matched).toBe('strong');
+		expect(findLaunchExe(registration, { details: { customPath: exe, customResolvedExe: exe } })).toBe(exe);
+	});
+
+	it('全新策略写六项，显式模型清单首项为默认模型，回滚删除新建空策略项', async () => {
+		const result = await applyConfig('claude-code', { ...CFG, defaultModel: 'model-b' });
+		expect(result.ok).toBe(true);
+		expect(read(userKey)).toMatchObject({
+			inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
+			inferenceCredentialKind: { type: 'REG_SZ', data: 'static' },
+			inferenceGatewayBaseUrl: { type: 'REG_SZ', data: CFG.anthropicBase },
+			inferenceGatewayApiKey: { type: 'REG_SZ', data: CFG.apiKey },
+			inferenceGatewayAuthScheme: { type: 'REG_SZ', data: 'bearer' },
+			inferenceModels: { type: 'REG_SZ', data: JSON.stringify(['model-b', 'model-a', 'model-c']) },
+		});
+		expect(read(userKey).alwaysStartWithDefaultModel).toBeUndefined();
+		const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+		expect(backup.keyExisted).toBe(false);
+		expect(Object.values(backup.values).every((value) => value === null)).toBe(true);
+		expect((await rollbackConfig('claude-code')).ok).toBe(true);
+		expect(read(userKey)).toBe(null);
+	});
+
+	it('保留原值类型与无关策略，重复写入不覆盖首次备份，回滚逐值复原', async () => {
+		const original = {
+			inferenceGatewayBaseUrl: { type: 'REG_EXPAND_SZ', data: '%OLD_CLAUDE_ROOT%' },
+			inferenceGatewayApiKey: { type: 'REG_SZ', data: 'sk-original-claude-key' },
+			inferenceModels: { type: 'REG_SZ', data: '["old-model"]' },
+			userManagedSetting: { type: 'REG_DWORD', data: '0x1' },
+		};
+		seed(userKey, original);
+		expect((await applyConfig('claude-code', CFG)).ok).toBe(true);
+		expect(read(userKey).userManagedSetting).toEqual(original.userManagedSetting);
+		const firstBackup = fs.readFileSync(backupFile, 'utf8');
+		expect(firstBackup).not.toContain('sk-original-claude-key');
+		expect(JSON.parse(firstBackup).values.inferenceGatewayApiKey.encryption).toBe('safeStorage.v1');
+		expect((await applyConfig('claude-code', { ...CFG, apiKey: 'sk-second-key', defaultModel: 'model-c' })).ok).toBe(true);
+		expect(fs.readFileSync(backupFile, 'utf8')).toBe(firstBackup);
+		expect(JSON.parse(read(userKey).inferenceModels.data)[0]).toBe('model-c');
+		expect((await rollbackConfig('claude-code')).ok).toBe(true);
+		expect(read(userKey)).toEqual(original);
+	});
+
+	it('机器级管理策略存在时拒绝写入，且不创建备份或改动用户策略', async () => {
+		seed(machineKey, { inferenceProvider: { type: 'REG_SZ', data: 'managed' } });
+		const original = { userSetting: { type: 'REG_SZ', data: 'keep' } };
+		seed(userKey, original);
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('HKLM');
+		expect(read(userKey)).toEqual(original);
+		expect(fs.existsSync(backupFile)).toBe(false);
+		expect(writes).toEqual([]);
+	});
+
+	it('中途写入失败立即恢复全部原值与类型', async () => {
+		const original = {
+			inferenceProvider: { type: 'REG_SZ', data: 'original' },
+			inferenceGatewayBaseUrl: { type: 'REG_EXPAND_SZ', data: '%ORIGINAL%' },
+			unrelated: { type: 'REG_SZ', data: 'keep' },
+		};
+		seed(userKey, original);
+		let failed = false;
+		const baseWrite = registry.write;
+		registry.write = (root, name, value) => {
+			if (name === 'inferenceGatewayAuthScheme' && !failed) {
+				failed = true;
+				throw new Error('fixture write failed');
+			}
+			baseWrite(root, name, value);
+		};
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('已恢复原策略');
+		expect(read(userKey)).toEqual(original);
+	});
+
+	it('重复配置中途失败只恢复本轮之前的状态，首次备份仍保持原样', async () => {
+		seed(userKey, { inferenceProvider: { type: 'REG_SZ', data: 'original' } });
+		expect((await applyConfig('claude-code', CFG)).ok).toBe(true);
+		const beforeSecondApply = read(userKey);
+		const firstBackup = fs.readFileSync(backupFile, 'utf8');
+		const baseWrite = registry.write;
+		let failed = false;
+		registry.write = (root, name, value) => {
+			if (name === 'inferenceGatewayApiKey' && !failed) {
+				failed = true;
+				throw new Error('second apply failed');
+			}
+			baseWrite(root, name, value);
+		};
+		expect((await applyConfig('claude-code', { ...CFG, apiKey: 'sk-new-key' })).ok).toBe(false);
+		expect(read(userKey)).toEqual(beforeSecondApply);
+		expect(fs.readFileSync(backupFile, 'utf8')).toBe(firstBackup);
+	});
+
+	it('损坏备份在任何注册表写入前被拒绝', async () => {
+		const original = { userSetting: { type: 'REG_SZ', data: 'keep' } };
+		seed(userKey, original);
+		fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+		fs.writeFileSync(backupFile, '{broken');
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(read(userKey)).toEqual(original);
+		expect(writes).toEqual([]);
+	});
+
+	it('默认模型不在清单时回退首项并去重，Anthropic 根地址不重复 /v1', async () => {
+		const cfg = {
+			...CFG, anthropicBase: 'https://code.example.test/v1///',
+			models: ['model-a', 'model-a', 'model-b'], defaultModel: 'not-listed',
+		};
+		expect((await applyConfig('claude-code', cfg)).ok).toBe(true);
+		expect(JSON.parse(read(userKey).inferenceModels.data)).toEqual(['model-a', 'model-b']);
+		expect(read(userKey).inferenceGatewayBaseUrl.data).toBe('https://code.example.test');
+	});
+
+	it('安全存储不可用时不明文备份旧 API Key，也不修改注册表', async () => {
+		const original = { inferenceGatewayApiKey: { type: 'REG_SZ', data: 'sk-must-not-be-plaintext' } };
+		seed(userKey, original);
+		writers.setClaudeCodeSafeStorage({ isEncryptionAvailable: () => false });
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('安全存储');
+		expect(read(userKey)).toEqual(original);
+		expect(writes).toEqual([]);
+		expect(fs.existsSync(backupFile)).toBe(false);
 	});
 });
 
@@ -1212,6 +1649,138 @@ describe('新增写入器端到端写入/回滚（临时目录）', () => {
 		} finally {
 			restore();
 		}
+	});
+});
+
+describe('Cline 桌面版 providers.json 写入/回滚', () => {
+	const root = path.join(TMP, 'cline');
+	const file = path.join(root, 'data', 'settings', 'providers.json');
+	let restore;
+	let guard;
+	let savedOverride;
+
+	beforeEach(() => {
+		cleanTmp();
+		guard = realSnapshot();
+		savedOverride = process.env.CLINE_PROVIDER_SETTINGS_PATH;
+		delete process.env.CLINE_PROVIDER_SETTINGS_PATH;
+		restore = patchClient('cline', { homeDir: '.ccb-test-tmp/cline' });
+	});
+	afterEach(() => {
+		restore();
+		if (savedOverride === undefined) delete process.env.CLINE_PROVIDER_SETTINGS_PATH;
+		else process.env.CLINE_PROVIDER_SETTINGS_PATH = savedOverride;
+		expect(realSnapshot()).toBe(guard);
+		cleanTmp();
+	});
+
+	it('桌面版必须以 cline-app.exe 为安装依据，不能仅凭共享的 ~/.cline 判定', () => {
+		restore();
+		const c = CLIENTS.find((x) => x.id === 'cline');
+		expect(c).toMatchObject({
+			writer: 'cline', exeNames: ['cline-app.exe'], homeDir: '.cline',
+			homeDirShared: true, requireExe: true,
+		});
+	});
+
+	it('合并真实形状的配置：保留 OAuth/其他供应商/未知字段，激活 CCB 并完整回滚', async () => {
+		const original = {
+			version: 1,
+			lastUsedProvider: 'cline',
+			modes: { plan: { provider: 'cline', model: 'user-plan' } },
+			repairs: { keep: true },
+			providers: {
+				'openai-compatible': {
+					settings: {
+						provider: 'openai-compatible', apiKey: 'old-key', model: 'old-model',
+						baseUrl: 'https://old.invalid/v1', headers: { 'X-User': 'keep' }, contextWindow: 64000,
+					},
+					updatedAt: '2026-01-01T00:00:00.000Z', tokenSource: 'manual', customEntryField: 'keep',
+				},
+				cline: {
+					settings: { provider: 'cline', auth: { accessToken: 'user-oauth', refreshToken: 'keep' } },
+					tokenSource: 'oauth',
+				},
+				'user-provider': { settings: { provider: 'user-provider', apiKey: 'user-key' }, tokenSource: 'manual' },
+			},
+		};
+		const originalText = JSON.stringify(original, null, 2);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, originalText);
+
+		const r = await applyConfig('cline', { ...CFG, apiBase: CFG.apiBase + '///' });
+		expect(r.ok, r.error).toBe(true);
+		const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+		expect(data.lastUsedProvider).toBe('openai-compatible');
+		expect(data.modes).toEqual(original.modes);
+		expect(data.repairs).toEqual(original.repairs);
+		expect(data.providers.cline).toEqual(original.providers.cline);
+		expect(data.providers['user-provider']).toEqual(original.providers['user-provider']);
+		expect(data.providers['openai-compatible'].customEntryField).toBe('keep');
+		expect(data.providers['openai-compatible'].tokenSource).toBe('manual');
+		expect(data.providers['openai-compatible'].updatedAt).not.toBe(original.providers['openai-compatible'].updatedAt);
+		expect(data.providers['openai-compatible'].settings).toMatchObject({
+			provider: 'openai-compatible', apiKey: CFG.apiKey, model: CFG.defaultModel,
+			baseUrl: CFG.apiBase, headers: { 'X-User': 'keep' }, contextWindow: 64000,
+		});
+		expect(fs.readFileSync(file + '.bak', 'utf8')).toBe(originalText);
+
+		expect((await rollbackConfig('cline')).ok).toBe(true);
+		expect(fs.readFileSync(file, 'utf8')).toBe(originalText);
+	});
+
+	it('全新安装可创建配置，回滚删除新建文件而不留空壳', async () => {
+		expect((await applyConfig('cline', { ...CFG, defaultModel: 'model-b' })).ok).toBe(true);
+		const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+		expect(data).toMatchObject({
+			version: 1, lastUsedProvider: 'openai-compatible', modes: {},
+			providers: {
+				'openai-compatible': {
+					settings: {
+						provider: 'openai-compatible', apiKey: CFG.apiKey, model: 'model-b', baseUrl: CFG.apiBase,
+					},
+					tokenSource: 'manual',
+				},
+			},
+		});
+		expect((await rollbackConfig('cline')).ok).toBe(true);
+		expect(fs.existsSync(file)).toBe(false);
+	});
+
+	it('损坏 JSON 或异常 providers 结构拒绝覆盖，原文件逐字节不变', async () => {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		for (const broken of ['{broken', '[]', '{"providers":[]}']) {
+			fs.writeFileSync(file, broken);
+			const r = await applyConfig('cline', CFG);
+			expect(r.ok).toBe(false);
+			expect(r.error).toMatch(/Cline/);
+			expect(fs.readFileSync(file, 'utf8')).toBe(broken);
+			expect(fs.existsSync(file + '.bak')).toBe(false);
+		}
+	});
+
+	it('默认模型不在清单时回退到首个模型，并支持官方配置路径覆盖', async () => {
+		const override = path.join(TMP, 'cline-override', 'custom-providers.json');
+		process.env.CLINE_PROVIDER_SETTINGS_PATH = override;
+		expect((await applyConfig('cline', { ...CFG, defaultModel: 'not-in-models' })).ok).toBe(true);
+		expect(fs.existsSync(file)).toBe(false);
+		const data = JSON.parse(fs.readFileSync(override, 'utf8'));
+		expect(data.providers['openai-compatible'].settings.model).toBe('model-a');
+		expect((await rollbackConfig('cline')).ok).toBe(true);
+		expect(fs.existsSync(override)).toBe(false);
+	});
+
+	it('备份缺失时只清理 CCB，保留其他供应商并把激活项切回 Cline 账号', async () => {
+		const original = {
+			version: 1, lastUsedProvider: 'cline', modes: {},
+			providers: { cline: { settings: { provider: 'cline', auth: 'keep' }, tokenSource: 'oauth' } },
+		};
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, JSON.stringify(original));
+		await applyConfig('cline', CFG);
+		fs.rmSync(file + '.bak');
+		expect((await rollbackConfig('cline')).ok).toBe(true);
+		expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(original);
 	});
 });
 

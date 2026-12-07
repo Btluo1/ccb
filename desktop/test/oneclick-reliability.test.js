@@ -154,7 +154,7 @@ function makeCcb(overrides = {}) {
 			rollbackConfig: async () => ({ ok: true, log: [] }),
 			getState: async () => ({
 				apiBaseUrl: 'https://code.btluo.com/v1',
-				models: [{ id: 'cached-model' }],
+				models: [{ id: 'glm-5.3' }],
 			}),
 			saveState: () => ({}),
 			update: {
@@ -304,9 +304,20 @@ describe('一键配置：模型列表拉取失败退回本地缓存', () => {
 		await waitFor(() => dom.window.document.querySelector('#allSummary').style.display !== 'none');
 		/* 用缓存里的模型继续写入 */
 		expect(dom.calls.applyConfig.length).toBe(1);
-		expect(dom.calls.applyConfig[0].cfg.models).toEqual(['cached-model']);
+		expect(dom.calls.applyConfig[0].cfg.models).toEqual(['glm-5.3']);
 		expect(summaryText(dom)).toContain('打开即可使用');
 		await waitFor(() => dom.toasts.some((t) => t.includes('本地缓存的模型列表')));
+		dom.window.close();
+	});
+	it('verifyKey 回退结果也只写入白名单模型', async () => {
+		const dom = await mount({
+			models: async () => ({ models: [] }),
+			verifyKey: async () => ({ ok: true, models: ['codeb-auto', 'glm-5.3', 'future-codeb-model'] }),
+		});
+		await clickApplyAll(dom);
+		await waitFor(() => dom.window.document.querySelector('#allSummary').style.display !== 'none');
+		expect(dom.calls.applyConfig.length).toBe(1);
+		expect(dom.calls.applyConfig[0].cfg.models).toEqual(['glm-5.3']);
 		dom.window.close();
 	});
 });

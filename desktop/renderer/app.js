@@ -1,5 +1,54 @@
 'use strict';
 
+/* 与服务端 CCB 白名单一致，离线缓存和 verifyKey 回退也不得绕过。 */
+const CURATED_MODEL_IDS = new Set([
+	'glm-5.3',
+	'claude-fable-5.1',
+	'claude-opus-5',
+	'claude-4.8-opus',
+	'gpt-5.6-sol',
+	'grok-4.6',
+	'grok-4.7',
+	'kimi-k3',
+	'qwen3.8-max',
+	'glm-5.3-flash',
+	'deepseek-v4.1-flash',
+	'deepseek-v4-pro',
+	'gpt-6-astra',
+	'gpt-6.1-sol',
+	'gpt-6-sol',
+	'gpt-5.6-terra',
+	'claude-opus-5-5',
+	'claude-sonnet-4-5-20250929',
+	'claude-sonnet-4-6',
+	'claude-sonnet-5-5',
+	'gemini-3.6-flash',
+	'gemini-3.7-flash',
+	'gemini-3.8-flash',
+	'claude-haiku-5-5',
+	'gemini-4-argon',
+	'gemini-4-carbon',
+	'gemini-4-neon',
+	'gemini-4-hydrogen',
+	'gemini-3.1-pro-preview',
+	'kimi-k3.1-pro',
+	'MiniMax-M4',
+	'gpt-6.2-astra',
+	'gpt-6.2-sol',
+	'gpt-6.1-terra',
+	'claude-fable-5-2',
+	'claude-opus-4-8',
+	'qwen4-max',
+	'glm-5.4',
+	'hy4',
+	'hy4-preview',
+]);
+
+function filterAvailableModels(raw) {
+	return (Array.isArray(raw) ? raw : [])
+		.filter((m) => m && CURATED_MODEL_IDS.has(m.id) && m.available !== false);
+}
+
 const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 
@@ -222,7 +271,7 @@ async function loadModelsSilently() {
 	try {
 		const m = await window.ccb.api.models();
 		if (m && Array.isArray(m.models)) {
-			const list = m.models.filter((x) => x && x.id && x.available !== false);
+			const list = filterAvailableModels(m.models);
 			if (list.length) {
 				state.models = list.map((x) => ({ id: x.id, codebuddyModel: x.codebuddyModel || x.id, selected: true }));
 				ensureDefaultModel();
@@ -284,7 +333,7 @@ function clientKey(c) {
 /* 客户端对应的 base 地址（服务端下发优先） */
 function clientApiBase(c) {
 	const k = clientKey(c);
-	return (k && k.baseUrl) || state.apiBase;
+	return (k && k.baseUrl) || (c.provider === 'anthropic' ? state.anthropicBase : state.apiBase);
 }
 
 /* WorkBuddy / CodeBuddy 使用平台为 CodeBuddy 映射的模型名 */
@@ -370,6 +419,38 @@ const MANUAL_GUIDES = {
 			<li>模型名填 <code>${esc(v.model)}</code>，显示名可填 <code>CCB · ${esc(v.model)}</code>。</li>
 			<li>保存后将其设为当前模型即可；其它 CCB 模型可按同样步骤添加。</li>
 		</ol>`,
+	marvis: (v) => `
+		<div class="qa-note warn">Marvis 要求填写完整聊天接口地址：<code>${esc(v.base.replace(/\/+$/, '') + '/chat/completions')}</code>，不能只填 <code>${esc(v.base)}</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 Marvis 并登录，进入模型管理，选择「自定义模型 / OpenAI 兼容」。</li>
+			<li>接口地址填完整聊天接口地址，API 密钥填上方的密钥，模型 ID 填 <code>${esc(v.model)}</code>；显示名可填 <code>CCB ${esc(v.model)}</code>。</li>
+			<li>验证并保存后，在首页模型选择器里选中该模型，再新建对话使用。</li>
+			<li>Marvis 的首页模型选择只保留到本次运行结束；重启后会恢复官方默认模型，需要重新选择 CCB 模型。</li>
+		</ol>`,
+	teleagent: (v) => `
+		<div class="qa-note">TeleAgent 3.1.1 的自定义供应商支持 OpenAI 兼容接口；服务地址以 <code>/v1</code> 结尾即可，不要追加 <code>/chat/completions</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 TeleAgent 并登录，进入 <b>设置 → 模型设置</b>，选择「添加模型服务商」。</li>
+			<li>名称填 <code>CCB</code>，认证方式选 Bearer Token，粘贴上方的服务地址与 API 密钥。</li>
+			<li>添加模型 <code>${esc(v.model)}</code>，上下文窗口填 <code>204800</code>，最大输出 Token 填 <code>65535</code>，输入和输出类型选择文本。</li>
+			<li>保存后在首页模型选择器中选择该模型；其它 CCB 模型可按同样步骤添加。</li>
+		</ol>`,
+	lobsterai: (v) => `
+		<div class="qa-note">LobsterAI 的自定义供应商请选择 <b>OpenAI</b> 格式，并将 OpenAI 接口模式设为 <b>Chat Completions</b>；服务地址以 <code>/v1</code> 结尾即可，不要追加 <code>/chat/completions</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 LobsterAI，进入 <b>设置 → 模型</b>，选择「添加自定义供应商」。</li>
+			<li>显示名称填 <code>CCB</code>，接口格式选 <b>OpenAI</b>，OpenAI 接口模式选 <b>Chat Completions</b>，粘贴上方的服务地址与 API 密钥。</li>
+			<li>添加模型 <code>${esc(v.model)}</code>，保存并启用该供应商；其它 CCB 模型可按同样步骤添加。</li>
+			<li>在主 Agent 的模型选择器中选用 CCB 模型。已有对话和其他 Agent 的独立模型选择不会被一键配置强制覆盖。</li>
+		</ol>`,
+	aionclaw: (v) => `
+		<div class="qa-note">AionClaw 的自定义供应商请选择 <b>OpenAI</b> 格式，并将 OpenAI 接口模式设为 <b>Chat Completions</b>；服务地址以 <code>/v1</code> 结尾即可，不要追加 <code>/chat/completions</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 AionClaw，进入 <b>设置 → 模型 → 个人模型</b>，选择「添加自定义供应商」。</li>
+			<li>显示名称填 <code>CCB</code>，接口格式选 <b>OpenAI</b>，OpenAI 接口模式选 <b>Chat Completions</b>，粘贴上方的服务地址与 API 密钥。</li>
+			<li>添加模型 <code>${esc(v.model)}</code>，保存并启用该供应商；其它 CCB 模型可按同样步骤添加。</li>
+			<li>将 CCB 模型设为全局默认模型。已有对话的独立模型覆盖和其他 Agent 已明确设置的模型需要单独切换。</li>
+		</ol>`,
 	kimi: (v) => `
 		<div class="qa-note warn">Kimi 3.2.31 的原生 BYOK 入口有官方可用性限制，当前实测环境未开放。CCB 可以写入原生配置，但客户端未显示自定义来源时不能选择或使用，请勿把写入成功当作配置闭环。</div>
 		<ol class="qa-steps">
@@ -409,6 +490,36 @@ const MANUAL_GUIDES = {
 			<li>保存后启动 ZCode，在模型选择器里选 CCB 供应商下的模型即可。</li>
 		</ol>`;
 	},
+	cline: (v) => `
+		<div class="qa-note">服务地址按 CCB 提供的原样填写（通常已含 <code>/v1</code>），不要再重复追加 <code>/v1</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 Cline，进入 <b>Settings → API Configuration</b>。</li>
+			<li>API Provider 选择 <b>OpenAI Compatible</b>，粘贴上方的服务地址与 API 密钥。</li>
+			<li>Model 填 <code>${esc(v.model)}</code>，保存后在模型选择器中选用该模型。</li>
+		</ol>`,
+	opencode: (v) => `
+		<div class="qa-note">OpenCode 桌面版与 CLI 共用全局配置。若已有旧版 <code>provider.codeb</code>，请原地修改，不要再添加同名 <code>providers.codeb</code>。</div>
+		<ol class="qa-steps">
+			<li>编辑 <code>~/.config/opencode/opencode.json</code>；若已有 <code>opencode.jsonc</code>，默认模型以后加载的该文件为准。</li>
+			<li>合并以下新版供应商配置（已有其他供应商和设置必须保留）：${codeBlock(JSON.stringify({ model: `codeb/${v.model}`, providers: { codeb: { name: 'CCB', package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: v.base, apiKey: v.key }, models: { [v.model]: { name: v.model } } } } }, null, 2))}</li>
+			<li>保存后重启 OpenCode；项目、会话或 Agent 单独指定的模型可能覆盖这里的默认模型。</li>
+		</ol>`,
+	ima: (v) => `
+		<div class="qa-note">ima 的自定义模型保存在腾讯账号云端。接口地址必须填写<b>完整的 OpenAI Chat Completions 地址</b>，不能只填到 <code>/v1</code>，也不要再重复追加路径。</div>
+		<ol class="qa-steps">
+			<li>登录 ima，打开左下角 <b>设置 → 模型设置</b>，点击 <b>添加自定义模型</b>。</li>
+			<li>模型厂商选择 <b>自定义</b>；接口地址填 <code>${esc(v.base)}</code>，粘贴上方 API 密钥，模型名称填 <code>${esc(v.model)}</code>，然后点「保存」。</li>
+			<li>对其余模型重复添加上一步；模型清单：${codeBlock(JSON.stringify(v.models))}</li>
+			<li>回到模型设置，把 <b>问问ima</b> 和 <b>我的copilot</b> 两个首选模型都设为要使用的 CCB 模型；这两处分别控制对应入口的新对话。</li>
+		</ol>`,
+	claudecode: (v) => `
+		<div class="qa-note">Claude Code 桌面版是 Claude Desktop 的 <b>Code</b> 标签页。它不读取 CLI 的 <code>~/.claude/settings.json</code>，请在桌面端配置 Third-Party Inference；服务地址不要追加 <code>/v1</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 Claude Desktop，进入 <b>Developer Mode → Configure Third-Party Inference</b>。</li>
+			<li>选择 <b>Gateway</b>，凭据类型选 <b>Static API key</b>，认证方式选 <b>Bearer</b>；粘贴上方的服务地址与 API 密钥。</li>
+			<li>在模型清单中逐项填入下列模型，把默认模型放在第一位：${codeBlock(JSON.stringify(v.models))}</li>
+			<li>点击 <b>Apply Changes</b>，完全退出并重新打开 Claude Desktop，再进入 Code 标签页使用。</li>
+		</ol>`,
 	cursor: (v) => `
 		<div class="qa-note">此为官方「自定义 OpenAI」通道，聊天直接可用；Agent / Composer 等高级功能走 Cursor 官方通道不受影响。</div>
 		<ol class="qa-steps">
@@ -459,14 +570,19 @@ function renderManual() {
 	if (!c) { $('#manualKeyRow').innerHTML = ''; $('#manualBody').innerHTML = ''; return; }
 	const k = clientKey(c);
 	const base = clientApiBase(c);
+	const displayBase = c.writer === 'ima'
+		? `${base.replace(/\/+$/, '')}${base.replace(/\/+$/, '').endsWith('/chat/completions') ? '' : '/chat/completions'}`
+		: base;
 	const key = (k && k.apiKey) || '';
 	$('#manualKeyRow').innerHTML = `
 		<div class="summary">
-			<div class="sum-item"><span class="si-label">服务地址</span><span class="si-value">${esc(base)}</span><button class="btn sm ghost btn-copy" data-copy="${esc(base)}" type="button">复制</button></div>
+			<div class="sum-item"><span class="si-label">服务地址</span><span class="si-value">${esc(displayBase)}</span><button class="btn sm ghost btn-copy" data-copy="${esc(displayBase)}" type="button">复制</button></div>
 			<div class="sum-item"><span class="si-label">API 密钥</span><span class="si-value">${esc(maskedKey(key))}</span><button class="btn sm ghost btn-copy" data-copy="${esc(key)}" type="button" ${key ? '' : 'disabled'}>复制</button></div>
 		</div>`;
 	const model = state.defaultModel || modelIds()[0] || 'glm-5.3';
-	$('#manualBody').innerHTML = manualGuideHtml(c, { base, key: key || 'sk-ccb-你的密钥', model, hasKey: !!key });
+	const availableModels = clientModelIds(c);
+	const models = [model, ...availableModels.filter((id) => id !== model)];
+	$('#manualBody').innerHTML = manualGuideHtml(c, { base: displayBase, key: key || 'sk-ccb-你的密钥', model, models, hasKey: !!key });
 }
 
 async function openManual() {
@@ -642,19 +758,19 @@ async function applyAllInner() {
 		let list = [];
 		const m = await window.ccb.api.models();
 		if (m && Array.isArray(m.models)) {
-			list = m.models.filter((x) => x && x.id && x.available !== false);
+			list = filterAvailableModels(m.models);
 		}
 		if (!list.length) {
 			const k = await ensureKey('openai');
 			if (k) {
 				const v = await window.ccb.verifyKey(k.baseUrl || state.apiBase, k.apiKey);
-				if (v.ok) list = v.models.map((id) => ({ id }));
+				if (v.ok) list = filterAvailableModels(v.models.map((id) => ({ id })));
 			}
 		}
 		if (!list.length && state.models.length) {
 			/* 配置写入本身是纯本地操作：模型接口临时不可用（中转站抖动 / 账号服务
 			 * 缓存未热）不该拦住整次配置，退回本地缓存列表继续，让用户先配好 */
-			list = state.models.map((x) => ({ id: x.id, codebuddyModel: x.codebuddyModel || x.id }));
+			list = filterAvailableModels(state.models);
 			toast('模型列表暂时获取失败，已使用本地缓存的模型列表继续配置');
 		}
 		if (!list.length) {
@@ -716,7 +832,11 @@ async function applyAllInner() {
 						.concat(proxyError ? [proxyError] : [])
 						.join('\n');
 					state.lastLog[c.id] = { ok: !!r.ok, text };
-					state.results[c.id] = { ok: !!r.ok, text, warning: r.warning || null, error: r.error || null, launch: null, proxyError };
+					state.results[c.id] = {
+						ok: !!r.ok, text, warning: r.warning || null, error: r.error || null,
+						launch: r.keepRunning ? { status: 'launched', message: '已启动' } : null,
+						proxyError,
+					};
 				}
 			} catch (e) {
 				/* 单个客户端的 IPC 异常记入结果继续走完流程，不能把 running 卡死在「配置中…」 */
@@ -733,8 +853,10 @@ async function applyAllInner() {
 		for (const c of selected) {
 			if (!state.results[c.id]) state.results[c.id] = { ok: null, text: '', error: null, launch: null, proxyError: null };
 			try {
-				const l = await window.ccb.launchClient(c.id);
-				state.results[c.id].launch = l;
+				if (!state.results[c.id].launch) {
+					const l = await window.ccb.launchClient(c.id);
+					state.results[c.id].launch = l;
+				}
 			} catch (e) {
 				state.results[c.id].launch = { status: 'failed', message: '启动请求失败：' + ((e && e.message) || e) };
 			}
@@ -750,7 +872,7 @@ async function applyAllInner() {
 		const r = state.results[c.id] || {};
 		if (!clientLoginReq(c)) return false;
 		/* 失败 ≠ 未登录：只有错误明说未登录才提醒登录，其余失败交给摘要区的真实原因 */
-		if (r.ok === false) return /未登录/.test(r.error || '');
+		if (r.ok === false) return isClientLoginError(c, r.error);
 		return !!r.warning;
 	}).map((c) => c.name);
 	const warnN = selected.filter((c) => {
@@ -790,7 +912,14 @@ function clientLoginReq(c) {
 	if (c.writer === 'qoderwork') return 'Qoder 账号';
 	if (c.writer === 'qwenwork') return '千问账号';
 	if (c.writer === 'kimi') return 'Kimi 账号';
+	if (c.writer === 'marvis') return 'Marvis 账号';
+	if (c.writer === 'teleagent') return 'TeleAgent 账号';
+	if (c.writer === 'ima') return 'ima 账号';
 	return null;
+}
+
+function isClientLoginError(c, error) {
+	return /未登录/.test(error || '') || (c.writer === 'teleagent' && /请先登录/.test(error || ''));
 }
 
 /** 一键配置后的「后续步骤」块；返回空串表示该客户端不需要用户再做什么 */
@@ -799,12 +928,12 @@ function nextStepsHtml(c) {
 	const name = esc(c.name + (c.variant ? ' · ' + c.variant : ''));
 	const login = clientLoginReq(c);
 
-	/* 1) 写入失败：错误明说「未登录」才给登录指引（Trae 系 / WorkBuddy 的主因）；
+	/* 1) 写入失败：只有明确的客户端登录错误才给登录指引；
 	 * 其余失败（超时 / 界面没就绪 / 提交被拦）给真实原因与重试指引，
-	 * 免得已登录的用户被「请先登录」误导 */
+	 * 免得已登录的用户被登录提示误导 */
 	if (!r.ok) {
 		if (!login) return '';
-		if (!/未登录/.test(r.error || '')) {
+		if (!isClientLoginError(c, r.error)) {
 			return `<div class="as-steps fail">
 				<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 配置未完成：${esc(r.error || '未知原因')}</span></div>
 				<ol class="as-steps-list">
@@ -817,9 +946,9 @@ function nextStepsHtml(c) {
 			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 还差一步：先在客户端登录，再回来重新配置</span></div>
 			<ol class="as-steps-list">
 				<li>打开 <b>${name}</b>，用你的 <b>${login}</b> 登录。</li>
-				<li>回到本窗口，重新点一次「一键配置并启动」。登录后全部模型会写进账号并自动设为当前模型，不需要在模型选择器里手动切换。</li>
+				<li>回到本窗口，重新点一次「一键配置并启动」。${c.writer === 'teleagent' ? '登录并完成账号激活后，CCB 会写入供应商、模型和首页默认模型。' : '登录后全部模型会写进账号并自动设为当前模型，不需要在模型选择器里手动切换。'}</li>
 			</ol>
-			<div class="as-steps-note">自定义模型保存在客户端账号里，未登录时客户端不提供模型选择器，CCB 无法写入。</div>
+			<div class="as-steps-note">${c.writer === 'teleagent' ? 'TeleAgent 的官方配置服务要求账号已激活；未登录时 CCB 会在写入前停止。' : '自定义模型保存在客户端账号里，未登录时客户端不提供模型选择器，CCB 无法写入。'}</div>
 		</div>`;
 	}
 
@@ -827,6 +956,69 @@ function nextStepsHtml(c) {
 		return `<div class="as-steps warn">
 			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：原生 BYOK 配置已写入，但当前客户端未开放自定义模型界面时仍不能使用</span></div>
 			<div class="as-steps-text">Kimi 会验证并激活 CCB 来源，但是否展示该来源由官方可用性条件决定；若菜单中没有 CCB，重复写入或重启无法绕过此限制。</div>
+		</div>`;
+	}
+
+	if (c.writer === 'ima') {
+		return `<div class="as-steps ${r.warning ? 'warn' : 'ok'}">
+			<div class="as-steps-head">${r.warning ? ICON_WARN : ICON_OK}<span><b>${name}</b>：${r.warning ? '部分同名模型未由 CCB 接管' : 'CCB 模型已写入，两个首选模型均已设置'}</span></div>
+			${r.warning ? `<div class="as-steps-text">${esc(r.warning)}</div>` : ''}
+			<ol class="as-steps-list">
+				<li><b>问问ima</b> 和 <b>我的copilot</b> 的首选模型均已设为所选默认模型，新对话不需要再手动切换。</li>
+				<li>其他自定义模型、官方模型、知识库和既有会话保持不变。${r.warning ? '如需接管被保留的同名条目，请先确认并删除该用户条目，再重新一键配置。' : ''}</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'teleagent') {
+		return `<div class="as-steps ok">
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 供应商、模型和首页默认模型已写入</span></div>
+			<ol class="as-steps-list">
+				<li>下一次从首页新建对话会使用所选 CCB 模型。</li>
+				<li>已有对话、其他 Agent 的选择和其他供应商保持不变；需要时请在对应模型选择器中切换。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'marvis') {
+		return `<div class="as-steps ${r.warning ? 'warn' : 'ok'}">
+			<div class="as-steps-head">${r.warning ? ICON_WARN : ICON_OK}<span><b>${name}</b>：${r.warning ? '模型已写入，但首页选择尚未确认' : 'CCB 模型已写入并选为首页模型'}</span></div>
+			${r.warning ? `<div class="as-steps-text">${esc(r.warning)}</div>` : ''}
+			<ol class="as-steps-list">
+				<li>保持当前 Marvis 窗口打开，下一次新建对话会使用所选 CCB 模型。</li>
+				<li>Marvis 重启后首页会恢复官方默认模型；请重新选择 CCB 模型，或重新运行一键配置。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'lobsterai') {
+		return `<div class="as-steps ok">
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 供应商、模型和主 Agent 默认选择已写入</span></div>
+			<ol class="as-steps-list">
+				<li>新建主 Agent 对话会使用所选 CCB 模型。</li>
+				<li>已有对话和其他 Agent 的独立模型选择保持不变；需要时请在对应模型选择器中切换到 CCB。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'aionclaw') {
+		return `<div class="as-steps ok">
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 供应商、模型和全局默认模型已写入</span></div>
+			<ol class="as-steps-list">
+				<li>重新打开 AionClaw 后，新对话默认使用所选 CCB 模型；未单独设置模型的 Agent 会继承此默认值。</li>
+				<li>已有对话的独立模型覆盖和其他 Agent 已明确设置的模型不会被一键配置改写；需要时请手动切换到 CCB。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'claudecode') {
+		return `<div class="as-steps ok">
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 网关与模型已写入</span></div>
+			<ol class="as-steps-list">
+				<li>在 Claude Desktop 中打开 <b>Code</b> 标签页；新对话默认使用 CCB 模型清单的第一项。</li>
+				<li>已有对话若沿用之前的模型，请在该对话的模型选择器中手动切换。</li>
+				<li>一键方式使用 Windows 用户托管策略，应用内第三方推理设置页会只读；点「回滚」可恢复原策略。</li>
+			</ol>
 		</div>`;
 	}
 
@@ -870,11 +1062,18 @@ function showSummary(selected) {
 		if (r.ok && launched && c.writer === 'kimi') {
 			return `<div class="as-line warn"><b>${name}</b>：原生 BYOK 配置已写入；${esc(r.warning || '自定义模型入口是否开放由 Kimi 官方可用性条件决定，请确认模型菜单中实际显示 CCB 后再使用')}。</div>`;
 		}
+		if (r.ok && launched && c.writer === 'marvis') {
+			return `<div class="as-line ${r.warning ? 'warn' : 'ok'}"><b>${name}</b>：${esc(r.warning || 'CCB 模型已写入并选为首页模型；当前窗口的下一次新对话生效，重启后需重新选择')}。</div>`;
+		}
+		if (r.ok && launched && c.writer === 'ima') {
+			return `<div class="as-line ${r.warning ? 'warn' : 'ok'}"><b>${name}</b>：${esc(r.warning || 'CCB 模型已写入，问问ima与我的copilot的首选模型均已设置')}。</div>`;
+		}
 		if (r.ok && launched && r.warning) {
 			return `<div class="as-line warn"><b>${name}</b>：模型已写入，但${esc(r.warning)}。可稍后在「详情」中重试。</div>`;
 		}
 		if (r.ok && launched) {
-			return `<div class="as-line ok"><b>${name}</b>：已写入全部模型并${launch.status === 'restarted' ? '自动重启' : '启动'}，打开即可使用。</div>`;
+			const writtenModels = c.writer === 'cline' ? '默认模型' : '全部模型';
+			return `<div class="as-line ok"><b>${name}</b>：已写入${writtenModels}并${launch.status === 'restarted' ? '自动重启' : '启动'}，打开即可使用。</div>`;
 		}
 		if (r.ok) {
 			return `<div class="as-line warn"><b>${name}</b>：配置已写入，但${esc(launch.message || '启动失败')}。可稍后在「详情」中重试。</div>`;
@@ -1278,11 +1477,15 @@ async function applyOne(c) {
 			.concat(proxyError ? [proxyError] : [])
 			.join('\n');
 		state.lastLog[c.id] = { ok: !!r.ok, text };
-		state.results[c.id] = { ok: !!r.ok, text, warning: r.warning || null, error: r.error || null, launch: (state.results[c.id] || {}).launch || null, proxyError };
+		state.results[c.id] = {
+			ok: !!r.ok, text, warning: r.warning || null, error: r.error || null,
+			launch: r.keepRunning ? { status: 'launched', message: '已启动' } : (state.results[c.id] || {}).launch || null,
+			proxyError,
+		};
 		renderClients();
 		renderPanel();
 		showSummary([c]);
-		const needLogin = c.writer !== 'kimi' && clientLoginReq(c) && (r.ok === false ? /未登录/.test(r.error || '') : !!r.warning);
+		const needLogin = c.writer !== 'kimi' && clientLoginReq(c) && (r.ok === false ? isClientLoginError(c, r.error) : !!r.warning);
 		if (proxyError) {
 			toast(`${c.name} 配置已写入，但本地代理启动失败，客户端请求将无法转发`);
 		} else if (needLogin) {
@@ -1314,6 +1517,9 @@ async function rollbackOne(c) {
 	const r = await window.ccb.rollbackConfig(c.id);
 	state.lastLog[c.id] = { ok: !!r.ok, text: (r.log || []).concat(r.ok ? [] : [r.error || '回滚失败']).join('\n') };
 	delete state.results[c.id];
+	const summary = $('#allSummary');
+	summary.style.display = 'none';
+	summary.textContent = '';
 	renderClients();
 	renderPanel();
 	toast(r.ok ? '回滚完成' : '回滚失败：' + (r.error || ''));
@@ -2016,7 +2222,7 @@ async function init() {
 	state.cursorUpstream =
 		saved.cursorUpstream && typeof saved.cursorUpstream === 'object' ? saved.cursorUpstream : {};
 	if (Array.isArray(saved.models)) {
-		state.models = saved.models;
+		state.models = filterAvailableModels(saved.models);
 		state.models.forEach((m) => { m.selected = true; });
 	}
 	ensureDefaultModel();

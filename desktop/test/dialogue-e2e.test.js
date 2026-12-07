@@ -18,8 +18,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
  *     → POST /v1/chat/completions（真实发起一次对话；Codex 桌面版按新版 core 走 Responses API → /v1/responses）
  *     → 断言鉴权、模型、回复全部正确
  *
- * 覆盖全部 12 个文件型写入器（traeui 系除外：它必须 CDP 驱动真实客户端 UI，
- * 且要求已登录 Trae 账号，无法离线自动化——其可离线部分由 traeui.test.js 覆盖）。
+ * 覆盖全部 16 个文件型/策略型写入器（traeui / marvis / teleagent / ima 系除外：它们必须驱动真实客户端
+ * 及其官方界面或本机服务，且要求客户端账号已登录，无法离线自动化——可离线部分分别由专测覆盖）。
  * qoder 写入器（Qoder IDE 国际版/中国版）此前没有任何端到端覆盖，在此一并补齐。
  */
 
@@ -27,6 +27,7 @@ const require = createRequire(import.meta.url);
 const writers = require('../electron/lib/writers');
 const { applyConfig, setKimiSafeStorage, setAutoClaw2SafeStorage } = writers;
 const { CLIENTS } = require('../electron/lib/clients');
+const { parse: parseJsonc } = require('jsonc-parser');
 const vscdb = require('../electron/lib/vscdb');
 
 /* 临时目录与 roundtrip.test.js 隔离：vitest 并行跑多个测试文件时，
@@ -79,6 +80,7 @@ function startRelay() {
 					method: req.method,
 					path: req.url,
 					auth: req.headers.authorization || '',
+					anthropicVersion: req.headers['anthropic-version'] || '',
 					body: body ? JSON.parse(body) : null,
 				});
 				const send = (status, payload) => {
@@ -95,6 +97,12 @@ function startRelay() {
 							{ index: 0, message: { role: 'assistant', content: REPLY }, finish_reason: 'stop' },
 						],
 						usage: { prompt_tokens: 12, completion_tokens: 9, total_tokens: 21 },
+					});
+				} else if (req.method === 'POST' && req.url === '/v1/messages') {
+					send(200, {
+						id: 'msg-ccb-anthropic-e2e', type: 'message', role: 'assistant',
+						content: [{ type: 'text', text: REPLY }], stop_reason: 'end_turn',
+						usage: { input_tokens: 12, output_tokens: 9 },
 					});
 				} else if (req.method === 'POST' && req.url === '/v1/responses') {
 					/* Codex 桌面版按新版 core 走 Responses API（wire_api = "responses"）：最小可用形状 */
@@ -154,13 +162,26 @@ const REAL_FILES = [
 	path.join(os.homedir(), '.qwenworkcn', '.models', 'default'),
 	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.json'),
 	path.join(os.homedir(), '.openclaw-autoclaw', 'openclaw.runtime.json'),
+	path.join(os.homedir(), '.easyclaw', 'easyclaw.json'),
+	path.join(os.homedir(), '.easyclaw', 'easyclaw.json.ccb.bak'),
 	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AutoClaw', 'settings.json'),
 	path.join(os.homedir(), '.codebuddy', 'models.json'),
 	path.join(os.homedir(), '.codebuddy', 'settings.json'),
 	path.join(os.homedir(), '.workbuddy', 'models.json'),
 	path.join(os.homedir(), '.workbuddy-ai', 'models.json'),
+	path.join(os.homedir(), '.cline', 'data', 'settings', 'providers.json'),
+	path.join(os.homedir(), '.config', 'opencode', 'opencode.json'),
+	path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc'),
 	path.join(os.homedir(), '.codex', 'config.toml'),
 	path.join(os.homedir(), '.ccb', 'codex-apply.json'),
+	path.join(os.homedir(), '.ccb', 'claude-code-policy-backup.json'),
+	path.join(os.homedir(), '.ccb', 'teleagent-backup.json'),
+	path.join(os.homedir(), '.ccb', 'teleagent-state.json'),
+	path.join(os.homedir(), '.ccb', 'ima-backup.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'LobsterAI', 'lobsterai.sqlite'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'LobsterAI', 'lobsterai.sqlite.ccb.bak'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite.ccb.bak'),
 ];
 
 function realSnapshot() {
@@ -182,6 +203,32 @@ function cfg() {
 		models: ['glm-5.3', 'kimi-k2'],
 		defaultModel: 'glm-5.3',
 	};
+}
+
+const CLAUDE_TEST_POLICY = 'HKCU\\CCB-E2E\\Policies\\Claude';
+let claudePolicyValues = null;
+
+function installClaudeRegistryFixture() {
+	claudePolicyValues = null;
+	writers.setClaudeCodeRegistry({
+		read(root) {
+			if (root !== CLAUDE_TEST_POLICY || !claudePolicyValues) return null;
+			return Object.fromEntries(Object.entries(claudePolicyValues).map(([name, value]) => [name, { ...value }]));
+		},
+		write(root, name, value) {
+			expect(root).toBe(CLAUDE_TEST_POLICY);
+			if (!claudePolicyValues) claudePolicyValues = {};
+			claudePolicyValues[name] = { ...value };
+		},
+		delete(root, name) {
+			expect(root).toBe(CLAUDE_TEST_POLICY);
+			if (claudePolicyValues) delete claudePolicyValues[name];
+		},
+		remove(root) {
+			expect(root).toBe(CLAUDE_TEST_POLICY);
+			claudePolicyValues = null;
+		},
+	});
 }
 
 const fakeKimiStorage = {
@@ -217,6 +264,78 @@ const READERS = {
 		return { endpoint: arr[0].url, apiKey: arr[0].apiKey, model: JSON.parse(
 			fs.readFileSync(path.join(TMP, 'codebuddy', 'settings.json'), 'utf8')
 		).model };
+	},
+	/* Cline：providers.json 的 openai-compatible，baseUrl 已是 /v1 根地址 */
+	cline: () => {
+		const data = JSON.parse(fs.readFileSync(path.join(TMP, 'cline', 'data', 'settings', 'providers.json'), 'utf8'));
+		expect(data.lastUsedProvider).toBe('openai-compatible');
+		const settings = data.providers['openai-compatible'].settings;
+		return { endpoint: settings.baseUrl + '/chat/completions', apiKey: settings.apiKey, model: settings.model };
+	},
+	/* LobsterAI：app_config.providers 的自定义供应商 + 主 Agent 模型引用 */
+	lobsterai: () => {
+		const db = new DatabaseSync(path.join(TMP_APP, 'lobsteraiapp', 'lobsterai.sqlite'), { readOnly: true });
+		const config = JSON.parse(db.prepare("SELECT value FROM kv WHERE key = 'app_config'").get().value);
+		const main = db.prepare("SELECT model FROM agents WHERE id = 'main'").get();
+		db.close();
+		const providerKey = config.model.defaultModelProvider;
+		const provider = config.providers[providerKey];
+		expect(provider).toMatchObject({ apiFormat: 'openai', openaiApiMode: 'chat-completions', enabled: true });
+		expect(main.model).toBe(`${providerKey}/${config.model.defaultModel}`);
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: provider.apiKey,
+			model: config.model.defaultModel,
+		};
+	},
+	/* AionClaw：app_config.providers 的自定义供应商 + 全局默认模型；Agent 保持原值 */
+	aionclaw: () => {
+		const db = new DatabaseSync(path.join(TMP_APP, 'aionclawapp', 'aionclaw.sqlite'), { readOnly: true });
+		const config = JSON.parse(db.prepare("SELECT value FROM kv WHERE key = 'app_config'").get().value);
+		const main = db.prepare("SELECT model FROM agents WHERE id = 'main'").get();
+		db.close();
+		const providerKey = config.model.defaultModelProvider;
+		const provider = config.providers[providerKey];
+		expect(provider).toMatchObject({ apiFormat: 'openai', openaiApiMode: 'chat-completions', enabled: true });
+		expect(main.model).toBe('custom_0/old');
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: provider.apiKey,
+			model: config.model.defaultModel,
+		};
+	},
+	/* OpenCode：json 后加载 jsonc；新版 settings 与旧版 options 均可提供凭据 */
+	opencode: () => {
+		let selected;
+		let model;
+		for (const name of ['opencode.json', 'opencode.jsonc']) {
+			const file = path.join(TMP, 'opencode', name);
+			if (!fs.existsSync(file)) continue;
+			const data = parseJsonc(fs.readFileSync(file, 'utf8'));
+			if (data.provider && data.provider.codeb) selected = data.provider.codeb;
+			if (data.providers && data.providers.codeb) selected = data.providers.codeb;
+			if (typeof data.model === 'string') model = data.model;
+		}
+		expect(model).toMatch(/^codeb\//);
+		const settings = selected.settings || selected.options;
+		return {
+			endpoint: settings.baseURL + '/chat/completions',
+			apiKey: settings.apiKey,
+			model: model.replace(/^codeb\//, ''),
+		};
+	},
+	/* Claude Desktop：从隔离注册表读回六项策略；显式模型清单无需 GET /v1/models */
+	'claude-code': () => {
+		expect(claudePolicyValues).toBeTruthy();
+		expect(claudePolicyValues.inferenceProvider).toEqual({ type: 'REG_SZ', data: 'gateway' });
+		expect(claudePolicyValues.inferenceCredentialKind).toEqual({ type: 'REG_SZ', data: 'static' });
+		expect(claudePolicyValues.inferenceGatewayAuthScheme).toEqual({ type: 'REG_SZ', data: 'bearer' });
+		const models = JSON.parse(claudePolicyValues.inferenceModels.data);
+		return {
+			endpoint: claudePolicyValues.inferenceGatewayBaseUrl.data + '/v1/messages',
+			apiKey: claudePolicyValues.inferenceGatewayApiKey.data,
+			model: models[0],
+		};
 	},
 	/* ZCode：v2/config.json 的 provider.ccb */
 	zcode: () => {
@@ -261,6 +380,18 @@ const READERS = {
 	autoclaw: () => {
 		const config = JSON.parse(fs.readFileSync(path.join(TMP, 'autoclaw', 'openclaw.json'), 'utf8'));
 		const provider = config.models.providers.ccb;
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: provider.apiKey,
+			model: config.agents.defaults.model.primary.replace(/^ccb\//, ''),
+		};
+	},
+	easyclaw: () => {
+		const config = JSON.parse(fs.readFileSync(path.join(TMP, 'easyclaw', 'easyclaw.json'), 'utf8'));
+		const provider = config.models.providers.ccb;
+		expect(config.models.providers.easyclaw.models[0].id).toBe('original-model');
+		expect(provider.models.every((model) => model.api === 'openai-completions')).toBe(true);
+		expect(config.agents.defaults.models['ccb/glm-5.3'].alias).toBe('glm-5.3');
 		return {
 			endpoint: provider.baseUrl + '/chat/completions',
 			apiKey: provider.apiKey,
@@ -321,6 +452,16 @@ const READERS = {
 /* 各客户端的对话协议：默认走 OpenAI chat/completions；Codex 桌面版例外——新版 core 只支持
  * Responses API（config.toml 里 wire_api = "responses"），请求体与回复形状都不同。 */
 const DIALOGUE = {
+	'claude-code': {
+		path: '/v1/messages',
+		headers: { 'anthropic-version': '2023-06-01' },
+		body: (model) => ({
+			model, max_tokens: 128,
+			messages: [{ role: 'user', content: '你好，请回复确认。' }], stream: false,
+		}),
+		reply: (payload) => payload.content[0].text,
+		userText: (body) => body.messages[0].content,
+	},
 	codex: {
 		path: '/v1/responses',
 		/* 最小可用请求体（真实 core 会附 instructions/tools/stream 等完整字段） */
@@ -412,6 +553,22 @@ function seedClient(id) {
 			models: { providers: {} },
 		}));
 	}
+	if (id === 'easyclaw') {
+		fs.mkdirSync(path.join(TMP, 'easyclaw'), { recursive: true });
+		fs.writeFileSync(path.join(TMP, 'easyclaw', 'easyclaw.json'), JSON.stringify({
+			models: {
+				mode: 'replace',
+				providers: {
+					easyclaw: { baseUrl: 'https://aibot-srv.easyclaw.com', models: [{ id: 'original-model', api: 'openai-completions' }] },
+				},
+			},
+			agents: { defaults: {
+				model: { primary: 'easyclaw/original-model', fallbacks: [] },
+				models: { 'easyclaw/original-model': { alias: 'original-model' } },
+			} },
+			gateway: { port: 18789 },
+		}));
+	}
 	if (id === 'autoclaw2') {
 		const userData = path.join(TMP_APP, 'autoclaw2app');
 		const runtime = path.join(userData, 'accounts', 'cd'.repeat(32), 'runtime');
@@ -450,6 +607,26 @@ function seedClient(id) {
 				PRIMARY KEY(owner_id, connection_id, credential_version)
 			);
 		`);
+		db.close();
+	}
+	if (id === 'lobsterai') {
+		const dir = path.join(TMP_APP, 'lobsteraiapp');
+		fs.mkdirSync(dir, { recursive: true });
+		const db = new DatabaseSync(path.join(dir, 'lobsterai.sqlite'));
+		db.exec(`CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+			CREATE TABLE agents (id TEXT PRIMARY KEY, model TEXT NOT NULL, model_selection_mode TEXT NOT NULL, thinking_level TEXT NOT NULL, updated_at INTEGER NOT NULL);
+			INSERT INTO kv VALUES ('app_config', '{"model":{"defaultModel":"old","defaultModelProvider":"custom_0"},"providers":{"custom_0":{"enabled":true,"apiKey":"old","baseUrl":"https://old.invalid/v1","models":[{"id":"old","name":"old"}]}}}', 1);
+			INSERT INTO agents VALUES ('main', 'custom_0/old', 'explicit', '', 1);`);
+		db.close();
+	}
+	if (id === 'aionclaw') {
+		const dir = path.join(TMP_APP, 'aionclawapp');
+		fs.mkdirSync(dir, { recursive: true });
+		const db = new DatabaseSync(path.join(dir, 'aionclaw.sqlite'));
+		db.exec(`CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+			CREATE TABLE agents (id TEXT PRIMARY KEY, model TEXT NOT NULL, updated_at INTEGER NOT NULL);
+			INSERT INTO kv VALUES ('app_config', '{"model":{"defaultModel":"old","defaultModelProvider":"custom_0"},"providers":{"custom_0":{"enabled":true,"apiKey":"old","baseUrl":"https://old.invalid/v1","models":[{"id":"old","name":"old"}]}}}', 1);
+			INSERT INTO agents VALUES ('main', 'custom_0/old', 1);`);
 		db.close();
 	}
 	if (id === 'kimi') {
@@ -503,13 +680,23 @@ function seedClient(id) {
 const PATCHES = {
 	'wb-cn': { configDirs: [path.join(TMP, 'wb')] },
 	'codebuddy-cn': { configDirs: [path.join(TMP, 'codebuddy')], appDirs: ['.ccb-test-tmp-e2e/cbapp'] },
+	cline: { homeDir: '.ccb-test-tmp-e2e/cline' },
+	opencode: { homeDir: '.ccb-test-tmp-e2e/opencode' },
+	'claude-code': {
+		policyKey: CLAUDE_TEST_POLICY,
+		managedPolicyKey: 'HKLM\\CCB-E2E\\Policies\\Claude',
+		policyBackupFile: path.join(TMP, 'claude-code-policy-backup.json'),
+	},
 	zcode: { homeDir: '.ccb-test-tmp-e2e/zcode' },
 	'qoder-intl': { homeDir: '.ccb-test-tmp-e2e/qoder' },
 	'qoder-app-cn': { homeDir: '.ccb-test-tmp-e2e/qappcn' },
 	'qoderwork-cn': { homeDir: '.ccb-test-tmp-e2e/qw', appDirs: ['.ccb-test-tmp-e2e/qwapp'], exeNames: [] },
 	'qwenwork-cn': { homeDir: '.ccb-test-tmp-e2e/qwen', appDirs: ['.ccb-test-tmp-e2e/qwenapp'], exeNames: [] },
 	autoclaw: { homeDir: '.ccb-test-tmp-e2e/autoclaw', appDirs: ['.ccb-test-tmp-e2e/autoclawapp'] },
+	easyclaw: { easyclawConfigFile: path.join(TMP, 'easyclaw', 'easyclaw.json') },
 	autoclaw2: { appDirs: ['.ccb-test-tmp-e2e/autoclaw2app'] },
+	lobsterai: { lobsteraiDbFile: path.join(TMP_APP, 'lobsteraiapp', 'lobsterai.sqlite') },
+	aionclaw: { aionclawDbFile: path.join(TMP_APP, 'aionclawapp', 'aionclaw.sqlite') },
 	kimi: { appDirs: ['.ccb-test-tmp-e2e/kimiapp'] },
 	cursor: { appDirs: ['.ccb-test-tmp-e2e/cursorapp'] },
 	codex: { homeDir: '.ccb-test-tmp-e2e/codex', codexApplyFile: path.join(TMP, 'codex-apply.json') },
@@ -519,14 +706,21 @@ const PATCHES = {
 
 describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () => {
 	let guard;
+	let savedOpenCodeConfigDir;
 
 	beforeEach(() => {
 		cleanTmp();
 		relayRequests = [];
 		guard = realSnapshot();
+		installClaudeRegistryFixture();
+		savedOpenCodeConfigDir = process.env.OPENCODE_CONFIG_DIR;
+		delete process.env.OPENCODE_CONFIG_DIR;
 	});
 	afterEach(() => {
+		writers.setClaudeCodeRegistry(null);
 		expect(realSnapshot()).toBe(guard);
+		if (savedOpenCodeConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+		else process.env.OPENCODE_CONFIG_DIR = savedOpenCodeConfigDir;
 		cleanTmp();
 	});
 
@@ -560,7 +754,10 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				expect(apiKey).toBe(c.apiKey);
 				expect(model).toBe(c.defaultModel);
 
-				/* 3. 客户端启动时拉模型列表 */
+				/* 3. 客户端启动时拉模型列表；Claude 已显式配置模型清单，无需发现接口 */
+				if (id === 'claude-code') {
+					expect(JSON.parse(claudePolicyValues.inferenceModels.data)).toEqual(c.models);
+				} else {
 				relayRequests = [];
 				const modelsRes = await fetch(`http://127.0.0.1:${port}/v1/models`, {
 					headers: { authorization: `Bearer ${apiKey}` },
@@ -568,12 +765,13 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				expect(modelsRes.status).toBe(200);
 				expect((await modelsRes.json()).data.map((m) => m.id)).toEqual(c.models);
 				expect(relayRequests[0].auth).toBe(`Bearer ${c.apiKey}`);
+				}
 
 				/* 4. 发起一次真实对话 */
 				relayRequests = [];
 				const chatRes = await fetch(endpoint, {
 					method: 'POST',
-					headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+					headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}`, ...(d.headers || {}) },
 					body: JSON.stringify(d.body(model)),
 				});
 				expect(chatRes.status).toBe(200);
@@ -583,6 +781,7 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				/* 5. 中转站侧收到正确的鉴权、模型与消息 */
 				expect(relayRequests).toHaveLength(1);
 				expect(relayRequests[0].path).toBe(d.path);
+				if (d.headers) expect(relayRequests[0].anthropicVersion).toBe(d.headers['anthropic-version']);
 				expect(relayRequests[0].auth).toBe(`Bearer ${c.apiKey}`);
 				expect(relayRequests[0].body.model).toBe(c.defaultModel);
 				expect(d.userText(relayRequests[0].body)).toBe('你好，请回复确认。');
@@ -600,18 +799,24 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 		});
 	}
 
-	it('写入器接线：除 traeui（CDP 驱动真实客户端）外，全部写入器都有对话闭环用例', () => {
+	it('写入器接线：除 traeui / marvis / teleagent / ima（驱动真实客户端及官方界面或本机服务）外，全部写入器都有对话闭环用例', () => {
 		/* 写入器 → 对话闭环用例所用的代表客户端 */
 		const representatives = {
 			workbuddy: 'wb-cn',
-		codebuddy: 'codebuddy-cn',
-		zcode: 'zcode',
+			codebuddy: 'codebuddy-cn',
+			cline: 'cline',
+			opencode: 'opencode',
+			claudecode: 'claude-code',
+			zcode: 'zcode',
 			qoder: 'qoder-intl',
 			qoderappcn: 'qoder-app-cn',
 			qoderwork: 'qoderwork-cn',
 			qwenwork: 'qwenwork-cn',
 			autoclaw: 'autoclaw',
+			easyclaw: 'easyclaw',
 			autoclaw2: 'autoclaw2',
+			lobsterai: 'lobsterai',
+			aionclaw: 'aionclaw',
 			kimi: 'kimi',
 			cursor: 'cursor',
 			codex: 'codex',
@@ -619,7 +824,7 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 		const writersInUse = new Set(CLIENTS.map((c) => c.writer));
 		/* 清单里出现的每个写入器都必须有代表用例（防止新增写入器时漏掉对话验收） */
 		for (const w of writersInUse) {
-			if (w === 'traeui') continue;
+			if (w === 'traeui' || w === 'marvis' || w === 'teleagent' || w === 'ima') continue;
 			expect(representatives, `写入器 ${w} 缺少对话闭环用例`).toHaveProperty(w);
 			expect(READERS[representatives[w]], `写入器 ${w} 的代表客户端 ${representatives[w]} 没有 READERS 条目`).toBeTruthy();
 		}
