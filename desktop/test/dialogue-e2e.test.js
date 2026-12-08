@@ -29,6 +29,7 @@ const { applyConfig, setKimiSafeStorage, setAutoClaw2SafeStorage } = writers;
 const { CLIENTS } = require('../electron/lib/clients');
 const { parse: parseJsonc } = require('jsonc-parser');
 const vscdb = require('../electron/lib/vscdb');
+const claudeproxy = require('../electron/lib/claudeproxy');
 
 /* 临时目录与 roundtrip.test.js 隔离：vitest 并行跑多个测试文件时，
  * 共用目录会被彼此的 cleanTmp 误删（曾导致 ENOENT 假失败） */
@@ -207,6 +208,27 @@ function cfg() {
 
 const CLAUDE_TEST_POLICY = 'HKCU\\CCB-E2E\\Policies\\Claude';
 let claudePolicyValues = null;
+let claudeProxyConfig = null;
+let claudeProxyBase = null;
+
+function installClaudeProxyFixture() {
+	claudeProxyConfig = null;
+	claudeProxyBase = null;
+	writers.setClaudeCodeProxy({
+		async begin(config) {
+			const started = await claudeproxy.start({ port: 0, dataDir: TMP, config });
+			if (!started.ok) throw new Error(started.error);
+			claudeProxyConfig = config;
+			claudeProxyBase = `http://127.0.0.1:${started.port}`;
+			return {
+				baseUrl: claudeProxyBase,
+				commit() {},
+				rollback() { claudeproxy.stop(); },
+			};
+		},
+		async stop() { claudeproxy.stop(); },
+	});
+}
 
 function installClaudeRegistryFixture() {
 	claudePolicyValues = null;
@@ -324,17 +346,19 @@ const READERS = {
 			model: model.replace(/^codeb\//, ''),
 		};
 	},
-	/* Claude Desktop：从隔离注册表读回六项策略；显式模型清单无需 GET /v1/models */
+	/* Claude Desktop：注册表指向本地发现目录；默认项来自目录配置而非已删除的静态清单 */
 	'claude-code': () => {
 		expect(claudePolicyValues).toBeTruthy();
 		expect(claudePolicyValues.inferenceProvider).toEqual({ type: 'REG_SZ', data: 'gateway' });
 		expect(claudePolicyValues.inferenceCredentialKind).toEqual({ type: 'REG_SZ', data: 'static' });
 		expect(claudePolicyValues.inferenceGatewayAuthScheme).toEqual({ type: 'REG_SZ', data: 'bearer' });
-		const models = JSON.parse(claudePolicyValues.inferenceModels.data);
+		expect(claudePolicyValues.inferenceModels).toBeUndefined();
+		expect(claudePolicyValues.modelDiscoveryEnabled).toEqual({ type: 'REG_DWORD', data: '1' });
+		expect(claudePolicyValues.inferenceGatewayBaseUrl.data).toBe(claudeProxyBase);
 		return {
-			endpoint: claudePolicyValues.inferenceGatewayBaseUrl.data + '/v1/messages',
+			endpoint: claudeProxyBase + '/v1/messages',
 			apiKey: claudePolicyValues.inferenceGatewayApiKey.data,
-			model: models[0],
+			model: claudeProxyConfig.defaultModel,
 		};
 	},
 	/* ZCode：v2/config.json 的 provider.ccb */
@@ -713,11 +737,14 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 		relayRequests = [];
 		guard = realSnapshot();
 		installClaudeRegistryFixture();
+		installClaudeProxyFixture();
 		savedOpenCodeConfigDir = process.env.OPENCODE_CONFIG_DIR;
 		delete process.env.OPENCODE_CONFIG_DIR;
 	});
 	afterEach(() => {
 		writers.setClaudeCodeRegistry(null);
+		writers.setClaudeCodeProxy(null);
+		claudeproxy.stop();
 		expect(realSnapshot()).toBe(guard);
 		if (savedOpenCodeConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
 		else process.env.OPENCODE_CONFIG_DIR = savedOpenCodeConfigDir;
@@ -749,14 +776,28 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				expect(r.ok, (r.error || '') + '\n' + (r.log || []).join('\n')).toBe(true);
 
 				/* 2. 按客户端读取配置的方式读回 */
-				const { endpoint, apiKey, model } = READERS[id]();
-				expect(endpoint).toBe(`http://127.0.0.1:${port}${d.path}`);
+				const { endpoint, apiKey, model: configuredModel } = READERS[id]();
+				let model = configuredModel;
+				expect(endpoint).toBe(id === 'claude-code'
+					? `${claudeProxyBase}${d.path}`
+					: `http://127.0.0.1:${port}${d.path}`);
 				expect(apiKey).toBe(c.apiKey);
 				expect(model).toBe(c.defaultModel);
 
-				/* 3. 客户端启动时拉模型列表；Claude 已显式配置模型清单，无需发现接口 */
+				/* 3. 客户端启动时拉模型列表；Claude 走本地精选发现目录，其他客户端直连 mock 中转站 */
 				if (id === 'claude-code') {
-					expect(JSON.parse(claudePolicyValues.inferenceModels.data)).toEqual(c.models);
+					const modelsRes = await fetch(`${claudeProxyBase}/v1/models?limit=1000`, {
+						headers: { authorization: `Bearer ${apiKey}` },
+					});
+					expect(modelsRes.status).toBe(200);
+					const catalog = await modelsRes.json();
+					expect(catalog.data.map((m) => m.display_name)).toEqual(c.models);
+					expect(new Set(catalog.data.map((m) => m.id)).size).toBe(c.models.length);
+					expect(catalog.data.every((m) => /^ccb\/claude-\d{3}$/.test(m.id))).toBe(true);
+					expect(catalog.data.filter((m) => m.is_family_default).map((m) => m.display_name)).toEqual([c.defaultModel]);
+					expect(catalog.data.every((m) => m.anthropic_family_tier === 'sonnet')).toBe(true);
+					model = catalog.data.find((m) => m.is_family_default).id;
+					expect(relayRequests).toEqual([]);
 				} else {
 				relayRequests = [];
 				const modelsRes = await fetch(`http://127.0.0.1:${port}/v1/models`, {

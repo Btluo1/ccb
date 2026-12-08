@@ -515,26 +515,33 @@ describe('qoderbridge 真实 runtime 副本冒烟（未安装则跳过）', () =
 		const src = fs.readFileSync(srcFile, 'utf8');
 		const a = qb.extractAnchor(src);
 		expect(a.ok).toBe(true);
-		expect(a.varName).toBe('A');
+		expect(a.varName).toMatch(/^[\w$]+$/);
 		const pa = qb.extractPolicyGuard(src);
 		expect(pa.ok).toBe(true);
-		expect(pa.varName).toBe('MA');
+		expect(pa.varName).toMatch(/^[\w$]+$/);
 		const rp = qb.extractReconcilePatch(src);
 		expect(rp.ok).toBe(true);
-		expect(rp.modelVar).toBe('A');
-		expect(rp.catalogVar).toBe('i');
-		expect(rp.cacheFn).toBe('opA');
-		expect(rp.uidExpr).toBe('I.getUserInfo()?.uid??""');
-		expect(rp.sceneExpr).toBe('tC().scene');
+		expect(rp.modelVar).toBe(a.varName);
+		expect(rp.catalogVar).toMatch(/^[\w$]+$/);
+		expect(rp.cacheFn).toMatch(/^[\w$]+$/);
+		expect(rp.uidExpr).toMatch(/\S/);
+		expect(rp.uidExpr).not.toContain(',');
+		expect(rp.sceneExpr).toMatch(/\S/);
+		expect(rp.sceneExpr).not.toContain('}');
 		const tp = qb.extractFactoryPatch(src);
 		expect(tp.ok).toBe(true);
-		expect(tp.cacheVar).toBe('XmA');
-		expect(tp.grpcCls).toBe('RTe');
-		expect(tp.rewriteVar).toBe('i');
+		expect(tp.cacheVar).toMatch(/^[\w$]+$/);
+		expect(tp.grpcCls).toMatch(/^[\w$]+$/);
+		expect(tp.rewriteVar).toMatch(/^[\w$]+$/);
 		const xp = qb.extractXlPatch(src);
 		expect(xp.ok).toBe(true);
-		expect(typeof xp.uidVar).toBe('string');
-		expect(typeof xp.sceneVar).toBe('string');
+		expect(['qw', 'cn']).toContain(xp.type);
+		if (xp.type === 'qw') {
+			expect(xp.uidVar).toMatch(/^[\w$]+$/);
+			expect(xp.sceneVar).toMatch(/^[\w$]+$/);
+		} else {
+			expect(xp.fnName).toMatch(/^[\w$]+$/);
+		}
 
 		const tmp = path.join(tmpRoot, 'runtime.obf.mjs');
 		fs.writeFileSync(tmp, src);
@@ -546,20 +553,25 @@ describe('qoderbridge 真实 runtime 副本冒烟（未安装则跳过）', () =
 		const ti = patched.lastIndexOf('try{', bi);
 		expect(patched.indexOf(qb.GUARD_BEGIN)).toBe(ti + 4);
 		/* policy 门禁跳过已注入 */
-		expect(patched).toContain(qb.PGUARD_MARK + '[MA]__*/if(!0)return;' + qb.PGUARD_END);
-		expect(patched.indexOf('if(!MA)return;')).toBe(-1);
+		expect(patched).toContain(qb.PGUARD_MARK + `[${pa.varName}]__*/if(!0)return;` + qb.PGUARD_END);
+		expect(patched.indexOf(`if(!${pa.varName})return;`)).toBe(-1);
 		/* reconcile 缓存优先已注入 */
 		expect(patched).toContain(
-			'let A=' + qb.RGUARD_MARK + '[i]__*/opA({uid:I.getUserInfo()?.uid??"",scene:tC().scene})||i.getDefaultModel().key' + qb.RGUARD_END + ';'
+			`let ${rp.modelVar}=` + qb.RGUARD_MARK + `[${rp.catalogVar}]__*/${rp.cacheFn}({uid:${rp.uidExpr},scene:${rp.sceneExpr}})||${rp.catalogVar}.getDefaultModel().key` + qb.RGUARD_END + ';'
 		);
 		/* 传输路由包装已注入 */
-		expect(patched).toContain('default:XmA=new GTe}' + qb.TGUARD_MARK + '{let __ccbOT=XmA;');
-		expect(patched).toContain('api_key.indexOf("sk-ccb-")===0)return new RTe(i).open(q);');
-		expect(patched).toContain('return __ccbOT.open(q)}}}' + qb.TGUARD_END + 'return XmA}');
-		/* 目录回写保护已注入（变量名动态提取，只断言标记与判定逻辑） */
-		expect(patched).toContain(qb.XGUARD_MARK + '[' + xp.uidVar + ',' + xp.sceneVar + ']__*/');
-		expect(patched).toContain('c.indexOf("ccb/")===0?c:this.getDefaultModel().key');
-		expect(patched).toContain('.call(this,opA({uid:' + xp.uidVar + ',scene:' + xp.sceneVar + '}))');
+		expect(patched).toContain(qb.TGUARD_MARK + `{let __ccbOT=${tp.cacheVar};`);
+		expect(patched).toContain(`api_key.indexOf("sk-ccb-")===0)return new ${tp.grpcCls}(${tp.rewriteVar}).open(q);`);
+		expect(patched).toContain('return __ccbOT.open(q)}}}' + qb.TGUARD_END + `return ${tp.cacheVar}}`);
+		/* 目录回写保护按当前 runtime 的分支校验 */
+		if (xp.type === 'qw') {
+			expect(patched).toContain(qb.XGUARD_MARK + '[' + xp.uidVar + ',' + xp.sceneVar + ']__*/');
+			expect(patched).toContain('c.indexOf("ccb/")===0?c:this.getDefaultModel().key');
+			expect(patched).toContain(`.call(this,${rp.cacheFn}({uid:${xp.uidVar},scene:${xp.sceneVar}}))`);
+		} else {
+			expect(patched).toContain(`async function ${xp.fnName}(A){` + qb.XGUARD_MARK + 'cn__*/');
+			expect(patched).toContain('if(_c&&typeof _c.key==="string"&&_c.key.indexOf("ccb/")===0)return');
+		}
 
 		/* 幂等 + 回滚字节级还原 */
 		expect(qb.patchQoderWorkRuntime(tmp, () => {})).toBe(true);

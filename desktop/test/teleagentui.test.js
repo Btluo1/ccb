@@ -320,6 +320,30 @@ describe('TeleAgent 原生 AIS 协议与安装识别', () => {
 		expect(h.native.state.calls).toHaveLength(0);
 	});
 
+	it('启动时的待认证状态会等待恢复，而不是立即停止', async (t) => {
+		const h = makeHarness(t);
+		h.native.state.ownerState = 'OWNER_PENDING_AUTH';
+		setTimeout(() => { h.native.state.ownerState = 'OWNER_ACTIVE'; }, 30);
+		await expect(waitForOwner(h.native.session, 500)).resolves.toBeUndefined();
+		expect(h.native.state.calls).toHaveLength(0);
+	});
+
+	it('页面目标替换后通过重连回调恢复账号读取', async (t) => {
+		const h = makeHarness(t);
+		const evaluate = h.native.session.cdp.evaluateLong;
+		let first = true;
+		let reattached = 0;
+		h.native.session.cdp.evaluateLong = async (script) => {
+			if (first && script.includes('api.owner.getState')) {
+				first = false;
+				throw new Error('page target was replaced');
+			}
+			return evaluate(script);
+		};
+		await expect(waitForOwner(h.native.session, 500, async () => { reattached++; })).resolves.toBeUndefined();
+		expect(reattached).toBe(1);
+	});
+
 	it('只认可带桌面 resources/app.asar 的 TeleAgent.exe，排除 runtime 同名程序', (t) => {
 		const client = getClient('teleagent');
 		expect(client).toMatchObject({ writer: 'teleagent', exeNames: ['TeleAgent.exe'], exeRequiredSibling: path.join('resources', 'app.asar') });

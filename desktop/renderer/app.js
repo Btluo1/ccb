@@ -22,9 +22,6 @@ const CURATED_MODEL_IDS = new Set([
 	'claude-sonnet-4-5-20250929',
 	'claude-sonnet-4-6',
 	'claude-sonnet-5-5',
-	'gemini-3.6-flash',
-	'gemini-3.7-flash',
-	'gemini-3.8-flash',
 	'claude-haiku-5-5',
 	'gemini-4-argon',
 	'gemini-4-carbon',
@@ -513,12 +510,12 @@ const MANUAL_GUIDES = {
 			<li>回到模型设置，把 <b>问问ima</b> 和 <b>我的copilot</b> 两个首选模型都设为要使用的 CCB 模型；这两处分别控制对应入口的新对话。</li>
 		</ol>`,
 	claudecode: (v) => `
-		<div class="qa-note">Claude Code 桌面版是 Claude Desktop 的 <b>Code</b> 标签页。它不读取 CLI 的 <code>~/.claude/settings.json</code>，请在桌面端配置 Third-Party Inference；服务地址不要追加 <code>/v1</code>。</div>
+		<div class="qa-note">Claude Code 桌面版是 Claude Desktop 的 <b>Code</b> 标签页。当前版本会两次过滤静态清单和发现目录中的非 Anthropic 模型名，因此 GLM、GPT、Gemini 等 CCB 模型必须使用「一键配置」：CCB 本地目录显示真实模型名，并用可路由的本地 ID 通过客户端校验；请求发往中转站前会还原为真实上游模型 ID。</div>
 		<ol class="qa-steps">
-			<li>打开 Claude Desktop，进入 <b>Developer Mode → Configure Third-Party Inference</b>。</li>
-			<li>选择 <b>Gateway</b>，凭据类型选 <b>Static API key</b>，认证方式选 <b>Bearer</b>；粘贴上方的服务地址与 API 密钥。</li>
-			<li>在模型清单中逐项填入下列模型，把默认模型放在第一位：${codeBlock(JSON.stringify(v.models))}</li>
-			<li>点击 <b>Apply Changes</b>，完全退出并重新打开 Claude Desktop，再进入 Code 标签页使用。</li>
+			<li>优先使用本页面的 <b>一键配置并启动</b>，不要直接把完整 CCB 清单填入 Claude 的静态模型清单。</li>
+			<li>如只需手动配置 Claude 自有模型，可打开 <b>Developer Mode → Configure Third-Party Inference</b>，选择 <b>Gateway</b>、<b>Static API key</b> 和 <b>Bearer</b>，填写服务地址与 API 密钥；服务地址不要追加 <code>/v1</code>。</li>
+			<li>手动静态清单只能填写 Claude/Anthropic 路由名；其他模型：${codeBlock(JSON.stringify(v.models.filter((id) => !/claude|anthropic/i.test(id))))} 会被 Claude 删除，请改用一键配置。</li>
+			<li>应用配置后完全退出并重新打开 Claude Desktop，再进入 Code 标签页。</li>
 		</ol>`,
 	cursor: (v) => `
 		<div class="qa-note">此为官方「自定义 OpenAI」通道，聊天直接可用；Agent / Composer 等高级功能走 Cursor 官方通道不受影响。</div>
@@ -590,7 +587,7 @@ async function openManual() {
 	if (!state.user) { toast('请先登录'); return; }
 	/* 下拉选项：全部可见客户端（含未检测到的，用户可能装了但没扫到） */
 	const sel = $('#manualClient');
-	const visible = state.clients.filter((c) => !UNSUPPORTED.has(c.id));
+	const visible = state.clients.filter((c) => !HIDDEN_CLIENTS.has(c.id));
 	sel.innerHTML = visible
 		.map((c) => `<option value="${esc(c.id)}" ${(state.client === c.id) ? 'selected' : ''}>${esc(c.name)}${c.variant ? '（' + esc(c.variant) + '）' : ''}${c.installed ? '' : ' · 未检测到'}</option>`)
 		.join('');
@@ -640,6 +637,8 @@ function clientIcon(c, cls) {
  * 已打通的是：Qoder CN 桌面版（qoder-app-cn，本机运行 worker + qoderbridge 桥）、
  * QoderWork 系（qoderwork-cn / qoderwork-intl，同 worker 桥方案）。 */
 const UNSUPPORTED = new Set(['qoder-intl', 'qoder-cn']);
+/* Kimi 桌面版从用户入口移除；主进程写入器保留，供已有配置回滚。 */
+const HIDDEN_CLIENTS = new Set([...UNSUPPORTED, 'kimi']);
 
 function clientStatus(c) {
 	if (UNSUPPORTED.has(c.id)) return { cls: 'st-unsupported', label: '暂不可用' };
@@ -669,8 +668,8 @@ function pathMatchToast(r, c) {
 }
 
 function renderClients() {
-	/* 暂不可用的客户端（UNSUPPORTED）直接隐藏，不渲染卡片 */
-	const visible = state.clients.filter((c) => !UNSUPPORTED.has(c.id));
+	/* 已下架或暂不可用的客户端不渲染卡片。 */
+	const visible = state.clients.filter((c) => !HIDDEN_CLIENTS.has(c.id));
 	$('#clientGrid').innerHTML = visible.map((c) => {
 		const st = clientStatus(c);
 		const checked = !!state.selection[c.id];
@@ -681,7 +680,7 @@ function renderClients() {
 			<div class="cc-check"><input type="checkbox" ${checked && !unsupported ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="选择 ${esc(c.name)}" /></div>
 			<div class="cc-top">
 				${clientIcon(c)}
-				<div class="cc-name">${esc(c.name)}${c.variant ? `<span class="variant">${esc(c.variant)}</span>` : ''}</div>
+				<div class="cc-name" title="${esc(c.name)}${c.variant ? `（${esc(c.variant)}）` : ''}">${esc(c.name)}${c.variant ? `<span class="variant">${esc(c.variant)}</span>` : ''}</div>
 			</div>
 			<div class="cc-desc">${esc(c.vendor)} · ${unsupported ? '暂不可用' : '全自动写入'}</div>
 			<div class="cc-badges">
@@ -694,7 +693,7 @@ function renderClients() {
 }
 
 function selectableClients() {
-	return state.clients.filter((c) => c.installed && !UNSUPPORTED.has(c.id));
+	return state.clients.filter((c) => c.installed && !HIDDEN_CLIENTS.has(c.id));
 }
 
 /* 单选模式：每次只能配置并启动一个客户端，默认选中第一个可配置的 */
@@ -783,7 +782,7 @@ async function applyAllInner() {
 		renderModels();
 
 		/* 3. 选中的客户端（单选：每次只配置并启动一个；slice 兜底防状态异常多选） */
-		const selected = state.clients.filter((c) => state.selection[c.id] && c.installed).slice(0, 1);
+		const selected = state.clients.filter((c) => state.selection[c.id] && c.installed && !HIDDEN_CLIENTS.has(c.id)).slice(0, 1);
 		if (!selected.length) {
 			toast('请先选择要配置的客户端');
 			return;
@@ -933,6 +932,16 @@ function nextStepsHtml(c) {
 	 * 免得已登录的用户被登录提示误导 */
 	if (!r.ok) {
 		if (!login) return '';
+		if (c.writer === 'qwenwork' && /桥接失败/.test(r.error || '')) {
+			return `<div class="as-steps fail">
+				<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 配置未完成：${esc(r.error || '未知原因')}</span></div>
+				<ol class="as-steps-list">
+					<li>打开千问办公，检查更新并<b>升级到最新版</b>。</li>
+					<li>升级后重启千问办公，再回到本窗口，重新点一次「一键配置并启动」。</li>
+					<li>若最新版仍然失败：点开「详情」查看日志，把日志内容反馈给我们排查。</li>
+				</ol>
+			</div>`;
+		}
 		if (!isClientLoginError(c, r.error)) {
 			return `<div class="as-steps fail">
 				<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 配置未完成：${esc(r.error || '未知原因')}</span></div>
@@ -1013,11 +1022,12 @@ function nextStepsHtml(c) {
 
 	if (c.writer === 'claudecode') {
 		return `<div class="as-steps ok">
-			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 网关与模型已写入</span></div>
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 网关、模型与默认模型已写入</span></div>
 			<ol class="as-steps-list">
-				<li>在 Claude Desktop 中打开 <b>Code</b> 标签页；新对话默认使用 CCB 模型清单的第一项。</li>
+				<li>在 Claude Desktop 中打开 <b>Code</b> 标签页；每个新会话都会使用 CCB 中所选的默认模型。</li>
 				<li>已有对话若沿用之前的模型，请在该对话的模型选择器中手动切换。</li>
-				<li>一键方式使用 Windows 用户托管策略，应用内第三方推理设置页会只读；点「回滚」可恢复原策略。</li>
+				<li>一键方式使用 Windows 用户托管策略和本地 CCB 模型目录代理；安装版会恢复后台代理，便携版请保持 CCB 运行。</li>
+				<li>点「回滚」可恢复原策略并停止本地 CCB 代理；应用内第三方推理设置页会只读。</li>
 			</ol>
 		</div>`;
 	}
@@ -1123,6 +1133,35 @@ function autoPanel(c) {
 	${noKeyWarn(c)}${logHtml}`;
 }
 
+const VERSION_STATUS = {
+	unchecked: { label: '未检查', cls: 'unknown' },
+	checking: { label: '检查中…', cls: 'unknown' },
+	latest: { label: '已是最新版', cls: 'latest' },
+	'update-available': { label: '需要升级', cls: 'update' },
+	ahead: { label: '高于更新源', cls: 'unknown' },
+	unknown: { label: '无法确认', cls: 'unknown' },
+	error: { label: '检查失败', cls: 'update' },
+	'not-installed': { label: '未安装', cls: 'unknown' },
+};
+
+function versionSection(c) {
+	const v = c.versionInfo;
+	if (!v) return '';
+	const status = VERSION_STATUS[v.status] || VERSION_STATUS.unknown;
+	const current = v.current || '未识别';
+	const latest = v.latest || (v.status === 'unchecked' || v.status === 'checking' ? '尚未检查' : '未知');
+	const source = v.latestSource ? `（${esc(v.latestSource)}）` : '';
+	return `<div class="pathblock versionblock ${status.cls}">
+		<div class="pb-head">
+			<span class="pb-title">客户端版本</span>
+			<span class="version-state">${esc(status.label)}</span>
+		</div>
+		<div class="pb-line">当前版本：${esc(current)}</div>
+		<div class="pb-line">最新版本：${esc(latest)}${source}</div>
+		${v.message ? `<div class="version-message">${esc(v.message)}</div>` : ''}
+	</div>`;
+}
+
 /* ---- 客户端路径区 ---- */
 /* 展示规则：
  *   - 自定义路径优先显示，并附「解析到的程序」一行，让用户直观确认指向对不对
@@ -1172,6 +1211,7 @@ function pathSection(c) {
 		: '';
 
 	return `
+	${versionSection(c)}
 	<div class="pathblock">
 		<div class="pb-head">
 			<span class="pb-title">客户端路径</span>
@@ -1525,6 +1565,30 @@ async function rollbackOne(c) {
 	toast(r.ok ? '回滚完成' : '回滚失败：' + (r.error || ''));
 }
 
+async function scanClientVersions() {
+	const btn = $('#versionScanBtn');
+	if (btn.disabled) return;
+	btn.disabled = true;
+	btn.textContent = '正在检测版本…';
+	try {
+		state.clients = await window.ccb.checkClientVersions();
+		state.clientsReady = true;
+		defaultSelection();
+		renderClients();
+		renderPanel();
+		const installed = state.clients.filter((c) => c.installed);
+		const updates = installed.filter((c) => c.versionInfo && c.versionInfo.status === 'update-available').length;
+		const latest = installed.filter((c) => c.versionInfo && c.versionInfo.status === 'latest').length;
+		const unknown = installed.length - updates - latest;
+		toast(`版本检测完成：${updates} 个需升级，${latest} 个已是最新版，${unknown} 个暂无法确认`);
+	} catch (e) {
+		toast(`客户端版本检测失败：${e.message || e}`);
+	} finally {
+		btn.disabled = false;
+		btn.textContent = '检测客户端版本';
+	}
+}
+
 async function rescan() {
 	state.clients = await window.ccb.detectClients();
 	state.clientsReady = true;
@@ -1823,6 +1887,7 @@ function bindEvents() {
 
 	$('#applyAllBtn').addEventListener('click', applyAll);
 	$('#rescanBtn').addEventListener('click', rescan);
+	$('#versionScanBtn').addEventListener('click', scanClientVersions);
 
 	/* 检查更新 / 新版本横幅 */
 	$('#checkUpdateBtn').addEventListener('click', () => checkUpdate(true));

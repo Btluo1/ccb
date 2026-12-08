@@ -770,6 +770,8 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 	let registry;
 	let roots;
 	let writes;
+	let proxySessions;
+	let proxyStops;
 
 	function seed(root, values) {
 		roots.set(root, new Map(Object.entries(values).map(([name, value]) => [name, { ...value }])));
@@ -784,6 +786,8 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		restoreClient = patchClient('claude-code', { policyKey: userKey, managedPolicyKey: machineKey, policyBackupFile: backupFile });
 		roots = new Map();
 		writes = [];
+		proxySessions = [];
+		proxyStops = 0;
 		registry = {
 			read,
 			write(root, name, value) {
@@ -798,6 +802,21 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		};
 		writers.setClaudeCodeRegistry(registry);
 		writers.setClaudeCodeSafeStorage(fakeKimiStorage);
+		writers.setClaudeCodeProxy({
+			async begin(config) {
+				const session = {
+					config,
+					baseUrl: 'http://127.0.0.1:9184',
+					committed: false,
+					rolledBack: false,
+					commit() { this.committed = true; },
+					rollback() { this.rolledBack = true; },
+				};
+				proxySessions.push(session);
+				return session;
+			},
+			async stop() { proxyStops += 1; },
+		});
 	});
 	afterEach(() => {
 		try {
@@ -805,6 +824,7 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		} finally {
 			writers.setClaudeCodeRegistry(null);
 			writers.setClaudeCodeSafeStorage(null);
+			writers.setClaudeCodeProxy(null);
 			restoreClient();
 			cleanTmp();
 		}
@@ -836,21 +856,52 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		expect(findLaunchExe(registration, { details: { customPath: exe, customResolvedExe: exe } })).toBe(exe);
 	});
 
-	it('全新策略写六项，显式模型清单首项为默认模型，回滚删除新建空策略项', async () => {
+	it('全新策略开启网关发现并固定默认模型，回滚删除新建空策略项并停止代理', async () => {
 		const result = await applyConfig('claude-code', { ...CFG, defaultModel: 'model-b' });
 		expect(result.ok).toBe(true);
 		expect(read(userKey)).toMatchObject({
 			inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
 			inferenceCredentialKind: { type: 'REG_SZ', data: 'static' },
-			inferenceGatewayBaseUrl: { type: 'REG_SZ', data: CFG.anthropicBase },
+			inferenceGatewayBaseUrl: { type: 'REG_SZ', data: 'http://127.0.0.1:9184' },
 			inferenceGatewayApiKey: { type: 'REG_SZ', data: CFG.apiKey },
 			inferenceGatewayAuthScheme: { type: 'REG_SZ', data: 'bearer' },
-			inferenceModels: { type: 'REG_SZ', data: JSON.stringify(['model-b', 'model-a', 'model-c']) },
+			modelDiscoveryEnabled: { type: 'REG_DWORD', data: '1' },
+			alwaysStartWithDefaultModel: { type: 'REG_DWORD', data: '1' },
 		});
-		expect(read(userKey).alwaysStartWithDefaultModel).toBeUndefined();
+		expect(read(userKey).inferenceModels).toBeUndefined();
+		expect(proxySessions[0].config).toEqual({
+			upstream: CFG.anthropicBase,
+			models: ['model-b', 'model-a', 'model-c'],
+			defaultModel: 'model-b',
+		});
+		expect(proxySessions[0].committed).toBe(true);
 		const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
 		expect(backup.keyExisted).toBe(false);
 		expect(Object.values(backup.values).every((value) => value === null)).toBe(true);
+		expect((await rollbackConfig('claude-code')).ok).toBe(true);
+		expect(read(userKey)).toBe(null);
+		expect(proxyStops).toBe(1);
+	});
+
+	it('旧版六项备份可直接续写和回滚，新增策略也被清理', async () => {
+		const legacyValues = Object.fromEntries([
+			'inferenceProvider', 'inferenceCredentialKind', 'inferenceGatewayBaseUrl',
+			'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceModels',
+		].map((name) => [name, null]));
+		fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+		fs.writeFileSync(backupFile, JSON.stringify({
+			version: 2, policyKey: userKey, keyExisted: false, values: legacyValues,
+		}, null, 2) + '\n');
+		seed(userKey, {
+			inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
+			inferenceModels: { type: 'REG_SZ', data: '["old-model"]' },
+		});
+		const legacyBackup = fs.readFileSync(backupFile, 'utf8');
+		expect((await applyConfig('claude-code', CFG)).ok).toBe(true);
+		expect(read(userKey).alwaysStartWithDefaultModel).toEqual({ type: 'REG_DWORD', data: '1' });
+		expect(read(userKey).modelDiscoveryEnabled).toEqual({ type: 'REG_DWORD', data: '1' });
+		expect(read(userKey).inferenceModels).toBeUndefined();
+		expect(fs.readFileSync(backupFile, 'utf8')).toBe(legacyBackup);
 		expect((await rollbackConfig('claude-code')).ok).toBe(true);
 		expect(read(userKey)).toBe(null);
 	});
@@ -860,6 +911,8 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 			inferenceGatewayBaseUrl: { type: 'REG_EXPAND_SZ', data: '%OLD_CLAUDE_ROOT%' },
 			inferenceGatewayApiKey: { type: 'REG_SZ', data: 'sk-original-claude-key' },
 			inferenceModels: { type: 'REG_SZ', data: '["old-model"]' },
+			modelDiscoveryEnabled: { type: 'REG_DWORD', data: '0x1' },
+			alwaysStartWithDefaultModel: { type: 'REG_DWORD', data: '0x0' },
 			userManagedSetting: { type: 'REG_DWORD', data: '0x1' },
 		};
 		seed(userKey, original);
@@ -870,7 +923,8 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		expect(JSON.parse(firstBackup).values.inferenceGatewayApiKey.encryption).toBe('safeStorage.v1');
 		expect((await applyConfig('claude-code', { ...CFG, apiKey: 'sk-second-key', defaultModel: 'model-c' })).ok).toBe(true);
 		expect(fs.readFileSync(backupFile, 'utf8')).toBe(firstBackup);
-		expect(JSON.parse(read(userKey).inferenceModels.data)[0]).toBe('model-c');
+		expect(proxySessions[1].config.defaultModel).toBe('model-c');
+		expect(proxySessions[1].config.models[0]).toBe('model-c');
 		expect((await rollbackConfig('claude-code')).ok).toBe(true);
 		expect(read(userKey)).toEqual(original);
 	});
@@ -907,6 +961,31 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('已恢复原策略');
 		expect(read(userKey)).toEqual(original);
+		expect(proxySessions[0].rolledBack).toBe(true);
+	});
+
+	it('新增布尔策略写入失败时恢复原 DWORD 并清理本轮值', async () => {
+		const original = {
+			inferenceProvider: { type: 'REG_SZ', data: 'original' },
+			modelDiscoveryEnabled: { type: 'REG_DWORD', data: '0x1' },
+			alwaysStartWithDefaultModel: { type: 'REG_DWORD', data: '0x0' },
+			unrelated: { type: 'REG_SZ', data: 'keep' },
+		};
+		seed(userKey, original);
+		const baseWrite = registry.write;
+		let failed = false;
+		registry.write = (root, name, value) => {
+			if (name === 'alwaysStartWithDefaultModel' && !failed) {
+				failed = true;
+				throw new Error('DWORD fixture write failed');
+			}
+			baseWrite(root, name, value);
+		};
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('已恢复原策略');
+		expect(read(userKey)).toEqual(original);
+		expect(proxySessions[0].rolledBack).toBe(true);
 	});
 
 	it('重复配置中途失败只恢复本轮之前的状态，首次备份仍保持原样', async () => {
@@ -925,6 +1004,7 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		};
 		expect((await applyConfig('claude-code', { ...CFG, apiKey: 'sk-new-key' })).ok).toBe(false);
 		expect(read(userKey)).toEqual(beforeSecondApply);
+		expect(proxySessions[1].rolledBack).toBe(true);
 		expect(fs.readFileSync(backupFile, 'utf8')).toBe(firstBackup);
 	});
 
@@ -939,14 +1019,33 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		expect(writes).toEqual([]);
 	});
 
-	it('默认模型不在清单时回退首项并去重，Anthropic 根地址不重复 /v1', async () => {
+	it('默认模型不在清单时回退首项并去重，上游不重复 /v1，策略使用本地目录', async () => {
 		const cfg = {
 			...CFG, anthropicBase: 'https://code.example.test/v1///',
 			models: ['model-a', 'model-a', 'model-b'], defaultModel: 'not-listed',
 		};
 		expect((await applyConfig('claude-code', cfg)).ok).toBe(true);
-		expect(JSON.parse(read(userKey).inferenceModels.data)).toEqual(['model-a', 'model-b']);
-		expect(read(userKey).inferenceGatewayBaseUrl.data).toBe('https://code.example.test');
+		expect(proxySessions[0].config).toEqual({
+			upstream: 'https://code.example.test',
+			models: ['model-a', 'model-b'],
+			defaultModel: 'model-a',
+		});
+		expect(read(userKey).inferenceGatewayBaseUrl.data).toBe('http://127.0.0.1:9184');
+		expect(read(userKey).inferenceModels).toBeUndefined();
+	});
+
+	it('本地代理启动失败时不写入任何策略，并恢复本轮之前的状态', async () => {
+		const original = { inferenceProvider: { type: 'REG_SZ', data: 'original' } };
+		seed(userKey, original);
+		writers.setClaudeCodeProxy({
+			async begin() { throw new Error('fixture proxy unavailable'); },
+			async stop() {},
+		});
+		const result = await applyConfig('claude-code', CFG);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('fixture proxy unavailable');
+		expect(read(userKey)).toEqual(original);
+		expect(writes).toEqual([]);
 	});
 
 	it('安全存储不可用时不明文备份旧 API Key，也不修改注册表', async () => {
@@ -958,6 +1057,7 @@ describe('Claude Code 桌面版策略写入与精确回滚', () => {
 		expect(result.error).toContain('安全存储');
 		expect(read(userKey)).toEqual(original);
 		expect(writes).toEqual([]);
+		expect(proxySessions).toHaveLength(0);
 		expect(fs.existsSync(backupFile)).toBe(false);
 	});
 });
@@ -1244,6 +1344,8 @@ describe('新增写入器端到端写入/回滚（临时目录）', () => {
 
 			const result = await applyConfig('qwenwork-cn', CFG);
 			expect(result.ok).toBe(false);
+			expect(result.error).toMatch(/千问办公主进程桥接失败/);
+			expect(result.error).toMatch(/请将千问办公升级到最新版后重试/);
 			expect(result.error).toMatch(/本次配置已回滚/);
 			expect(fs.readFileSync(defaultFile, 'utf8')).toBe(originalDefault);
 			expect(fs.readFileSync(asarFile, 'utf8')).toBe('unsupported asar');

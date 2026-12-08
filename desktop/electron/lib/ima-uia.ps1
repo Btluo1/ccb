@@ -4,11 +4,26 @@
 $OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CcbImaWindow {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr handle, int index);
+    [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr handle, int index, IntPtr value);
+    [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr handle, uint colorKey, byte alpha, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr handle, out uint colorKey, out byte alpha, out uint flags);
+}
+'@
 
 $script:Request = $null
 $script:Root = [System.Windows.Automation.AutomationElement]::RootElement
 $script:RawWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $script:ControlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$script:Hidden = $false
 
 function Wait-For {
     param([Parameter(Mandatory=$true)][scriptblock]$Probe, [int]$TimeoutMs = 12000)
@@ -25,6 +40,7 @@ function Wait-For {
 function Test-Usable {
     param($Element)
     if ($null -eq $Element) { return $false }
+    if ($script:Hidden) { return $true }
     try {
         $rect = $Element.Current.BoundingRectangle
         return -not $Element.Current.IsOffscreen -and $rect.Width -gt 0 -and $rect.Height -gt 0 `
@@ -54,6 +70,14 @@ function Get-MainWindow {
         throw '检测到多个 ima 主窗口，已停止以避免写入错误实例'
     }
     return $windows[0]
+}
+
+function Set-WindowForeground {
+    param($Window)
+    $handle = [IntPtr]$Window.Current.NativeWindowHandle
+    if ($handle -eq [IntPtr]::Zero) { throw 'ima 主窗口不支持前台激活' }
+    if ([CcbImaWindow]::IsIconic($handle)) { [void][CcbImaWindow]::ShowWindowAsync($handle, 9) }
+    [void][CcbImaWindow]::SetForegroundWindow($handle)
 }
 
 function Find-Name {
@@ -137,6 +161,9 @@ function Get-Dialog {
     $dialogs = @()
     foreach ($titleElement in $titles) {
         $dialog = Get-AncestorByClass $titleElement 'dialogWrap'
+        if (-not $dialog -and $Title -eq '确定删除') {
+            $dialog = Get-AncestorByClass $titleElement '_deleteConfirmDialog_'
+        }
         if ($dialog) { $dialogs += $dialog }
     }
     if ($dialogs.Count -gt 1) { throw '检测到多个 ima 模型弹窗，已停止操作' }
@@ -196,7 +223,7 @@ function Scroll-Element {
 function Get-ModelPageRoot {
     param($Document)
     if ($null -eq $Document) { return $null }
-    $labels = @(Find-Name $Document '添加自定义模型' ([System.Windows.Automation.ControlType]::Text))
+    $labels = @(Find-Name $Document '添加自定义模型' ([System.Windows.Automation.ControlType]::Text) -IncludeOffscreen)
     foreach ($label in $labels) {
         $root = Get-AncestorByClass $label '_addItem_'
         if ($root) { return $root }
@@ -206,12 +233,13 @@ function Get-ModelPageRoot {
 
 function Get-Preferred {
     param($Document, [Parameter(Mandatory=$true)][string]$Label)
-    $labels = @(Find-Name $Document $Label ([System.Windows.Automation.ControlType]::Text))
+    $labels = @(Find-Name $Document $Label ([System.Windows.Automation.ControlType]::Text) -IncludeOffscreen)
     if ($labels.Count -ne 1) { throw ('无法唯一定位 ima 首选模型行：' + $Label) }
     $row = Get-AncestorByClass $labels[0] '_row_'
     if (-not $row) { throw ('当前 ima 版本的首选模型行不受支持：' + $Label) }
-    $options = @(Find-Class $row '_option_')
+    $options = @(Find-Class $row '_option_' -IncludeOffscreen)
     if ($options.Count -ne 1) { throw ('无法唯一定位 ima 首选模型控件：' + $Label) }
+    Scroll-Element $options[0]
     $names = @(Find-Class $options[0] '_optionName_' -IncludeOffscreen)
     $name = if ($names.Count) { Get-ElementText $names[0] } else { '' }
     return [pscustomobject]@{ Element = $options[0]; Name = $name }
@@ -233,14 +261,21 @@ function Ensure-ModelSettings {
         $document = Wait-For { Get-SettingsDocument $Window } 10000
         if (-not $document) { throw 'ima 设置页面打开超时，请先登录后重试' }
     }
+    if (-not $script:Hidden) { $document.SetFocus() }
     $page = Get-ModelPageRoot $document
     if (-not $page) {
-        $entries = @(Find-Name $document '模型设置' ([System.Windows.Automation.ControlType]::Text))
-        if ($entries.Count -ne 1) {
-            if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
-            throw '未找到 ima 模型设置入口，请先在设置中打开模型设置'
+        $links = @(Find-Name $document '支持自定义模型' ([System.Windows.Automation.ControlType]::Hyperlink))
+        if ($links.Count -gt 1) { throw '检测到多个 ima 模型设置入口，已停止操作' }
+        if ($links.Count -eq 1) {
+            Invoke-Element $links[0]
+        } else {
+            $entries = @(Find-Name $document '模型设置' ([System.Windows.Automation.ControlType]::Text))
+            if ($entries.Count -ne 1) {
+                if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
+                throw '未找到 ima 模型设置入口，请先在设置中打开模型设置'
+            }
+            Invoke-SelfOrParent $entries[0]
         }
-        Invoke-SelfOrParent $entries[0]
         $page = Wait-For { Get-ModelPageRoot (Get-SettingsDocument $Window) } 15000
         if (-not $page) {
             if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
@@ -268,10 +303,9 @@ function Get-ModelItems {
     $items = @()
     foreach ($item in @(Find-Class $Document '_modelItem_' -IncludeOffscreen)) {
         $names = @(Find-Class $item '_modelName_' -IncludeOffscreen)
-        if ($names.Count -eq 1) {
-            $name = Get-ElementText $names[0]
-            if ($name) { $items += [pscustomobject]@{ Element = $item; Name = $name } }
-        }
+        if ($names.Count -gt 1) { continue }
+        $name = if ($names.Count -eq 1) { Get-ElementText $names[0] } else { Get-ElementText $item }
+        if ($name) { $items += [pscustomobject]@{ Element = $item; Name = $name } }
     }
     return $items
 }
@@ -350,16 +384,51 @@ function Close-Dialog {
     [void](Wait-For { if ($null -eq (Get-AnyModelDialog $Window)) { return $true }; return $null } 4000)
 }
 
+function Get-ErrorToast {
+    param($Window)
+    $messages = @()
+    foreach ($element in @(Find-Class $Window 't-message' -IncludeOffscreen)) {
+        if ($element.Current.ClassName -notlike '*t-is-error*') { continue }
+        $text = Get-ElementText $element
+        if ($text) { $messages += $text }
+    }
+    return @($messages | Select-Object -Unique)
+}
+
 function Save-Dialog {
     param($Window, $Dialog, [Parameter(Mandatory=$true)][string]$Title)
     $labels = @(Find-Name $Dialog '保存' ([System.Windows.Automation.ControlType]::Text) -IncludeOffscreen)
     if ($labels.Count -ne 1) { throw '未找到 ima 保存按钮' }
     $button = Get-AncestorByClass $labels[0] '_saveBtn_'
     if (-not $button -or -not (Test-Invoke $button)) { throw '当前 ima 版本的保存按钮不受支持' }
-    if ($button.Current.ClassName -like '*_disabled_*') { throw 'ima 模型表单未通过官方校验，请检查地址和模型名称' }
+    $ready = Wait-For {
+        if ($button.Current.ClassName -notlike '*_disabled_*') { return $true }
+        return $null
+    } 6000
+    if (-not $ready) { throw 'ima 模型表单未通过官方校验，请检查地址和模型名称' }
     Invoke-Element $button
-    $closed = Wait-For { if ($null -eq (Get-Dialog $Window $Title)) { return $true }; return $null } 35000
-    if (-not $closed) { throw 'ima 官方保存未完成，请检查网络或账号状态；不会重复提交' }
+    $saveResult = Wait-For {
+        if ($null -eq (Get-Dialog $Window $Title)) { return $true }
+        $errors = @(Get-ErrorToast $Window)
+        if ($errors.Count) { return [string]$errors[0] }
+        return $null
+    } 90000
+    if ($saveResult -is [string]) { throw ('ima 官方保存失败：' + $saveResult) }
+    if ($saveResult -ne $true) { throw 'ima 官方保存未完成，请检查网络或账号状态；不会重复提交' }
+}
+
+function Find-ContextMenuOption {
+    param($Window, [Parameter(Mandatory=$true)][string]$Name)
+    $items = @(Find-Name $Window $Name ([System.Windows.Automation.ControlType]::MenuItem))
+    if (-not $items.Count) {
+        $items = @(Find-Name $Window $Name ([System.Windows.Automation.ControlType]::Text) | Where-Object {
+            $parent = $script:RawWalker.GetParent($_)
+            $parent -and $parent.Current.ClassName -like '*_item_*' -and (Test-Invoke $parent)
+        })
+    }
+    if ($items.Count -gt 1) { throw ('检测到多个 ima 菜单项：' + $Name) }
+    if ($items.Count) { return $items[0] }
+    return $null
 }
 
 function Open-EditDialog {
@@ -369,14 +438,10 @@ function Open-EditDialog {
     Scroll-Element $item.Element
     $more = @(Find-Class $item.Element '_moreBtn_' -IncludeOffscreen)
     if ($more.Count -ne 1) { throw ('无法定位 ima 模型操作菜单：' + $ModelName) }
-    Invoke-SelfOrParent $more[0] 3
-    $edit = Wait-For {
-        $items = @(Find-Name $Window '编辑' ([System.Windows.Automation.ControlType]::MenuItem))
-        if ($items.Count -eq 1) { return $items[0] }
-        return $null
-    } 6000
+    if ($more[0].Current.ClassName -notlike '*t-popup-open*') { Invoke-SelfOrParent $more[0] 3 }
+    $edit = Wait-For { Find-ContextMenuOption $Window '编辑' } 6000
     if (-not $edit) { throw 'ima 模型编辑菜单未打开' }
-    Invoke-Element $edit
+    Invoke-SelfOrParent $edit 3
     $dialog = Wait-For { Get-Dialog $Window '编辑自定义模型' } 8000
     if (-not $dialog) { throw 'ima 编辑自定义模型弹窗未打开' }
     return $dialog
@@ -461,19 +526,18 @@ function Delete-Model {
     Scroll-Element $item.Element
     $more = @(Find-Class $item.Element '_moreBtn_' -IncludeOffscreen)
     if ($more.Count -ne 1) { throw ('无法定位 ima 模型操作菜单：' + [string]$script:Request.modelName) }
-    Invoke-SelfOrParent $more[0] 3
-    $delete = Wait-For {
-        $items = @(Find-Name $Window '删除' ([System.Windows.Automation.ControlType]::MenuItem))
-        if ($items.Count -eq 1) { return $items[0] }
-        return $null
-    } 6000
+    if ($more[0].Current.ClassName -notlike '*t-popup-open*') { Invoke-SelfOrParent $more[0] 3 }
+    $delete = Wait-For { Find-ContextMenuOption $Window '删除' } 6000
     if (-not $delete) { throw 'ima 模型删除菜单未打开' }
-    Invoke-Element $delete
+    Invoke-SelfOrParent $delete 3
     $dialog = Wait-For { Get-Dialog $Window '确定删除' } 6000
     if (-not $dialog) { throw 'ima 删除确认弹窗未打开' }
     $confirmed = $false
     try {
         $labels = @(Find-Name $dialog '删除' ([System.Windows.Automation.ControlType]::Text) -IncludeOffscreen)
+        if (-not $labels.Count) {
+            $labels = @(Find-Name $dialog '删除' ([System.Windows.Automation.ControlType]::Button) -IncludeOffscreen)
+        }
         if ($labels.Count -ne 1) { throw '未找到 ima 删除确认按钮' }
         $button = Get-AncestorByClass $labels[0] '_deleteConfirmBtn_'
         if (-not $button) { throw '当前 ima 版本的删除确认按钮不受支持' }
@@ -538,28 +602,118 @@ function Get-MainWindowWithRetry {
     throw 'ima 主窗口等待超时'
 }
 
-function Invoke-Request {
-    $window = Get-MainWindowWithRetry
-    switch ([string]$script:Request.operation) {
-        'inspect' {
-            $document = Ensure-ModelSettings $window
-            $names = @(Get-ModelItems $document | ForEach-Object { $_.Name })
-            $ask = Get-Preferred $document '问问ima'
-            $copilot = Get-Preferred $document '我的copilot'
-            return [pscustomobject]@{
-                ok = $true; models = @($names)
-                preferred = [pscustomobject]@{ ask = [string]$ask.Name; copilot = [string]$copilot.Name }
-            }
-        }
-        'inspectModel' { return Read-Model $window }
-        'add' { return Add-Model $window }
-        'update' { return Update-Model $window }
-        'delete' { return Delete-Model $window }
-        'setPreferred' { return Set-Preferred $window }
-        default { throw '未知 ima UIA 操作' }
+function Set-WindowTransparency {
+    param($Window, [IntPtr]$PreviousForeground)
+    $handle = [IntPtr]$Window.Current.NativeWindowHandle
+    if ($handle -eq [IntPtr]::Zero) { throw 'ima 主窗口不支持无感配置' }
+    $wasIconic = [CcbImaWindow]::IsIconic($handle)
+    Set-WindowForeground $Window
+    $originalStyle = [CcbImaWindow]::GetWindowLongPtr($handle, -20)
+    $styleValue = $originalStyle.ToInt64()
+    $wasLayered = ($styleValue -band 0x80000) -ne 0
+    $colorKey = [uint32]0
+    $alpha = [byte]255
+    $layeredFlags = [uint32]0
+    if ($wasLayered) { [void][CcbImaWindow]::GetLayeredWindowAttributes($handle, [ref]$colorKey, [ref]$alpha, [ref]$layeredFlags) }
+    try {
+        [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, [IntPtr]($styleValue -bor 0x80020))
+        if (-not [CcbImaWindow]::SetLayeredWindowAttributes($handle, 0, 0, 2)) { throw '无法隐藏 ima 设置窗口内容' }
+    } catch {
+        [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, $originalStyle)
+        throw
+    }
+    $script:Hidden = $true
+    if ($PreviousForeground -ne [IntPtr]::Zero -and $PreviousForeground -ne $handle) {
+        [void][CcbImaWindow]::SetForegroundWindow($PreviousForeground)
+    }
+    return [pscustomobject]@{
+        handle = [string]$handle.ToInt64()
+        style = [string]$styleValue
+        wasLayered = [bool]$wasLayered
+        colorKey = [uint32]$colorKey
+        alpha = [byte]$alpha
+        layeredFlags = [uint32]$layeredFlags
+        wasIconic = [bool]$wasIconic
     }
 }
 
+function Restore-WindowState {
+    param($State)
+    $handle = [IntPtr]([long]$State.handle)
+    if ($State.wasLayered) {
+        [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, [uint32]$State.colorKey, [byte]$State.alpha, [uint32]$State.layeredFlags)
+    } else {
+        [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, 0, 255, 2)
+    }
+    [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, [IntPtr]([long]$State.style))
+    if ([bool]$State.wasIconic) { [void][CcbImaWindow]::ShowWindowAsync($handle, 6) }
+    $script:Hidden = $false
+}
+
+function Restore-WindowFallback {
+    param($Window)
+    $handle = [IntPtr]$Window.Current.NativeWindowHandle
+    $style = [CcbImaWindow]::GetWindowLongPtr($handle, -20).ToInt64()
+    if (($style -band 0x80020) -eq 0x80020) {
+        [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, 0, 255, 2)
+        [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, [IntPtr]($style -band (-bnot 0x20)))
+    }
+    $script:Hidden = $false
+}
+
+function Invoke-Request {
+    $operation = [string]$script:Request.operation
+    $state = $script:Request.windowState
+    $isBegin = $operation -eq 'beginSession'
+    $isEnd = $operation -eq 'endSession'
+    $window = if ($state -and $state.handle) {
+        [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([long]$state.handle))
+    } else {
+        Get-MainWindowWithRetry
+    }
+    if ($null -eq $window) { throw 'ima 主窗口已关闭，无法继续配置' }
+    $createdState = $null
+    $beginCompleted = $false
+    try {
+        if ($state -and $state.handle) {
+            $script:Hidden = $true
+        } elseif ($isBegin) {
+            $previousForeground = [CcbImaWindow]::GetForegroundWindow()
+            $createdState = Set-WindowTransparency $window $previousForeground
+        } else {
+            Set-WindowForeground $window
+        }
+        if ($isBegin) {
+            $beginCompleted = $true
+            return [pscustomobject]@{ ok = $true; windowState = $createdState }
+        }
+        switch ($operation) {
+            'inspect' {
+                $document = Ensure-ModelSettings $window
+                $names = @(Get-ModelItems $document | ForEach-Object { $_.Name })
+                $ask = Get-Preferred $document '问问ima'
+                $copilot = Get-Preferred $document '我的copilot'
+                return [pscustomobject]@{
+                    ok = $true; models = @($names)
+                    preferred = [pscustomobject]@{ ask = [string]$ask.Name; copilot = [string]$copilot.Name }
+                }
+            }
+            'inspectModel' { return Read-Model $window }
+            'add' { return Add-Model $window }
+            'update' { return Update-Model $window }
+            'delete' { return Delete-Model $window }
+            'setPreferred' { return Set-Preferred $window }
+            'endSession' { return [pscustomobject]@{ ok = $true } }
+            default { throw '未知 ima UIA 操作' }
+        }
+    } finally {
+        if ($isEnd) {
+            if ($state -and $state.handle) { Restore-WindowState $state } else { Restore-WindowFallback $window }
+        } elseif ($createdState -and (-not [bool]$script:Request.session -or ($isBegin -and -not $beginCompleted))) {
+            Restore-WindowState $createdState
+        }
+    }
+}
 try {
     $raw = [Console]::In.ReadToEnd()
     $script:Request = $raw | ConvertFrom-Json

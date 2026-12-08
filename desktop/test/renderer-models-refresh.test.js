@@ -102,7 +102,7 @@ describe('模型列表自动刷新', () => {
 				{ id: 'codeb-auto' },
 				{ id: 'glm-5.2' },
 				{ id: 'claude-opus-5-5' },
-				{ id: 'gemini-3.8-flash' },
+				{ id: 'gemini-4-argon' },
 				{ id: 'MiniMax-M4' },
 				{ id: 'glm-5.3', available: false },
 				{ id: 'future-codeb-model' },
@@ -110,14 +110,14 @@ describe('模型列表自动刷新', () => {
 		});
 		await waitFor(() => cnt(dom) === '3');
 		expect(cnt(dom)).toBe('3');
-		expect(chips(dom)).toEqual(['claude-opus-5-5', 'gemini-3.8-flash', 'MiniMax-M4']);
+		expect(chips(dom)).toEqual(['claude-opus-5-5', 'gemini-4-argon', 'MiniMax-M4']);
 		expect(chips(dom)).not.toContain('codeb-auto');
 		expect(chips(dom)).not.toContain('glm-5.2');
 		expect(chips(dom)).not.toContain('glm-5.3');
 		expect(chips(dom)).not.toContain('future-codeb-model');
 		/* 刷新结果写回本地，下次启动前也是最新的 */
 		expect(dom.saved.length).toBeGreaterThan(0);
-		expect(dom.saved[dom.saved.length - 1].models.map((m) => m.id)).toEqual(['claude-opus-5-5', 'gemini-3.8-flash', 'MiniMax-M4']);
+		expect(dom.saved[dom.saved.length - 1].models.map((m) => m.id)).toEqual(['claude-opus-5-5', 'gemini-4-argon', 'MiniMax-M4']);
 		dom.window.close();
 	});
 
@@ -139,6 +139,6 @@ describe('模型列表自动刷新', () => {
 			return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
 		};
 		expect(ids(appJs)).toEqual(ids(workerJs));
-		expect(ids(appJs)).toHaveLength(40);
+		expect(ids(appJs)).toHaveLength(37);
 	});
 });

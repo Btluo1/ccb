@@ -247,16 +247,31 @@ async function applyMarvisSession(session, cfg, log, client) {
 	saveBackupOnce(client, snapshot, log);
 	const existing = new Map(snapshot.models.map((model) => [model.display_name, model]));
 	const actions = [];
+	const validModels = [];
+	const skipped = [];
+	const warnings = [];
 	for (const modelId of cfg.models) {
 		const payload = buildModelPayload(cfg, modelId);
-		actions.push({ action: 'model.action.validate', data: {
-			base_url: payload.base_url, api_key: payload.api_key, model_id: payload.model_id,
-		} });
+		try {
+			await runGatewayActions(session, [{ action: 'model.action.validate', data: {
+				base_url: payload.base_url, api_key: payload.api_key, model_id: payload.model_id,
+			} }]);
+		} catch (error) {
+			const reason = safeError(error);
+			skipped.push({ model: modelId, reason });
+			log(`模型 ${modelId} 校验失败，已跳过：${reason}`);
+			continue;
+		}
+		validModels.push(modelId);
 		const old = existing.get(payload.display_name);
 		actions.push(old
 			? { action: 'model.action.update', data: { ...old, ...payload } }
 			: { action: 'model.action.create', data: payload });
 	}
+	const skippedSummary = skipped.slice(0, 3).map((item) => `${item.model}（${item.reason}）`).join('、')
+		+ (skipped.length > 3 ? ` 等 ${skipped.length} 个模型` : '');
+	if (!validModels.length) throw new Error('Marvis 模型校验全部失败：' + skippedSummary);
+	if (skipped.length) warnings.push(`${skipped.length} 个模型未通过校验，已跳过：${skippedSummary}`);
 	try {
 		await runGatewayActions(session, actions);
 	} catch (error) {
@@ -265,20 +280,26 @@ async function applyMarvisSession(session, cfg, log, client) {
 		catch (rollbackError) { recovery = '；自动恢复失败：' + safeError(rollbackError); }
 		throw new Error('Marvis 模型写入失败：' + safeError(error) + recovery);
 	}
-	log(`已通过 Marvis 官方 Gateway 写入 ${cfg.models.length} 个 CCB 模型，其他供应商与原会话保持不变`);
+	log(`已通过 Marvis 官方 Gateway 写入 ${validModels.length} 个 CCB 模型，其他供应商与原会话保持不变`);
 
-	const wanted = displayNameOf(cfg.defaultModel || cfg.models[0]);
+	const defaultModel = validModels.includes(cfg.defaultModel) ? cfg.defaultModel : validModels[0];
+	if (cfg.defaultModel && defaultModel !== cfg.defaultModel) {
+		warnings.push(`默认模型 ${cfg.defaultModel} 未通过校验，已改用 ${defaultModel}`);
+	}
+	const wanted = displayNameOf(defaultModel);
 	const [list] = await runGatewayActions(session, [{ action: 'model.action.list', data: {} }]);
 	const target = (list && list.models || []).find((model) => model.display_name === wanted && model.provider === 'custom');
 	if (!target) {
-		return { ok: true, warning: `模型已保存，但未能在首页选中 ${wanted}，请在 Marvis 模型选择器中手动选择` };
+		warnings.push(`模型已保存，但未能在首页选中 ${wanted}，请在 Marvis 模型选择器中手动选择`);
+		return { ok: true, models: validModels.length, defaultModel, skipped: skipped.map((item) => item.model), warning: warnings.join('；') };
 	}
 	const selected = await selectHomeModel(session, target.config_id);
 	if (!selected || selected.ok !== true) {
-		return { ok: true, warning: `模型已保存，但首页默认模型未能确认：${safeError(selected && selected.error || '选择器未就绪')}` };
+		warnings.push(`模型已保存，但首页默认模型未能确认：${safeError(selected && selected.error || '选择器未就绪')}`);
+		return { ok: true, models: validModels.length, defaultModel, skipped: skipped.map((item) => item.model), warning: warnings.join('；') };
 	}
 	log(`已将当前首页与下一次新对话设为 ${wanted}；Marvis 重启后需重新选择或重新运行一键配置`);
-	return { ok: true, models: cfg.models.length, defaultModel: cfg.defaultModel || cfg.models[0] };
+	return { ok: true, models: validModels.length, defaultModel, skipped: skipped.map((item) => item.model), warning: warnings.join('；') || undefined };
 }
 
 async function rollbackMarvisSession(session, log, client) {

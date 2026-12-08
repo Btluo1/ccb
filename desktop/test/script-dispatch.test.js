@@ -47,6 +47,12 @@ describe('打包版脚本派发（script-dispatch）', () => {
 		expect(r.argv).toEqual(['CCB.exe', 'kimi-secret-helper.js', 'F:\\Temp\\kimi-profile']);
 	});
 
+	it('Claude 本地代理 runner 在打包白名单内且保留端口参数', () => {
+		const r = parseScriptDispatch(['CCB.exe', '--ccb-script=claude-proxy-runner.js', '9184']);
+		expect(r.error).toBeUndefined();
+		expect(r.argv).toEqual(['CCB.exe', 'claude-proxy-runner.js', '9184']);
+	});
+
 	it('白名单外的脚本拒绝派发', () => {
 		const r = parseScriptDispatch(['CCB.exe', '--ccb-script=evil.js', 'x']);
 		expect(r.error).toBeTypeOf('string');

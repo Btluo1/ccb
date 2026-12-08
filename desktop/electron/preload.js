@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('ccb', {
 
 	/* 客户端 */
 	detectClients: () => ipcRenderer.invoke('clients:detect'),
+	checkClientVersions: () => ipcRenderer.invoke('clients:checkVersions'),
 	launchClient: (clientId) => ipcRenderer.invoke('clients:launch', clientId),
 	pickClientPath: () => ipcRenderer.invoke('dialog:pickClientPath'),
 	setCustomPath: (clientId, p, force) => ipcRenderer.invoke('clients:setCustomPath', clientId, p, force),

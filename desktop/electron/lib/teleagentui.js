@@ -407,18 +407,21 @@ async function readOwnerState(session) {
 	return result.state;
 }
 
-async function waitForOwner(session, timeoutMs) {
+async function waitForOwner(session, timeoutMs, onReattach) {
 	const deadline = Date.now() + timeoutMs;
 	let lastError = null;
 	for (;;) {
 		try {
 			const state = await readOwnerState(session);
 			if (state === 'OWNER_ACTIVE') return;
-			if (state === 'OWNER_PENDING_AUTH') throw new Error('请先登录 TeleAgent 并完成账号激活，然后再执行一键配置');
-			lastError = new Error(state ? `TeleAgent 账号尚未激活（${state}）` : 'TeleAgent 账号状态不可用');
+			lastError = new Error(state === 'OWNER_PENDING_AUTH'
+				? '请先登录 TeleAgent 并完成账号激活，然后再执行一键配置'
+				: state ? `TeleAgent 账号尚未激活（${state}）` : 'TeleAgent 账号状态不可用');
 		} catch (error) {
 			lastError = error;
-			if (String(error && error.message).includes('请先登录 TeleAgent')) throw error;
+			if (onReattach) {
+				try { await onReattach(); } catch (reattachError) { lastError = reattachError; }
+			}
 		}
 		if (Date.now() >= deadline) throw new Error(safeError(lastError || 'TeleAgent 账号尚未就绪'));
 		await new Promise((resolve) => setTimeout(resolve, 700));
@@ -702,7 +705,7 @@ async function rollbackTeleAgentSession(session, log, client) {
 	return { ok: true };
 }
 
-async function waitForProviders(session, timeoutMs) {
+async function waitForProviders(session, timeoutMs, onReattach) {
 	const deadline = Date.now() + timeoutMs;
 	let lastError = null;
 	for (;;) {
@@ -710,6 +713,9 @@ async function waitForProviders(session, timeoutMs) {
 		catch (error) {
 			if (error && error.code === 'invalid-ais-response') throw error;
 			lastError = error;
+			if (onReattach) {
+				try { await onReattach(); } catch (reattachError) { lastError = reattachError; }
+			}
 		}
 		if (Date.now() >= deadline) {
 			throw new Error('TeleAgent 未登录或本机 AIS 尚未就绪，请登录并等待客户端启动完成：' + safeError(lastError));
@@ -731,7 +737,8 @@ async function createPipeSession(exePath, options = {}) {
 	const transport = new PipeTransport(child);
 	const cdp = new Cdp(transport);
 	const session = { cdp, close: () => transport.close() };
-	try {
+	const attach = async () => {
+		transport.sessionId = '';
 		const deadline = Date.now() + 90000;
 		let target = null;
 		while (Date.now() < deadline && !target) {
@@ -750,9 +757,12 @@ async function createPipeSession(exePath, options = {}) {
 		await cdp.send('Runtime.enable', {});
 		await cdp.send('Page.enable', {});
 		await waitFor(cdp, '!!(window.electronAPI && window.electronAPI.aisTransport && window.electronAPI.owner && window.electronAPI.persistStore && window.electronAPI.providerCredential)', 90000, 'TeleAgent 主界面');
+	};
+	try {
+		await attach();
 		if (!options.skipProviderWait) {
-			await waitForOwner(session, 15000);
-			await waitForProviders(session, 90000);
+			await waitForOwner(session, 90000, attach);
+			await waitForProviders(session, 90000, attach);
 		}
 		return session;
 	} catch (error) {
@@ -774,28 +784,44 @@ async function withSession(client, detected, log, fn) {
 
 async function writeTeleAgent(cfg, log, client, detected) {
 	let session;
+	let result;
 	try {
-		return await withSession(client, detected, log, async (created) => {
+		result = await withSession(client, detected, log, async (created) => {
 			session = created;
-			const result = await applyTeleAgentSession(created, cfg, log, client);
-			return { ...result, keepRunning: true };
+			return applyTeleAgentSession(created, cfg, log, client);
 		});
 	} finally {
 		if (session) session.close();
 	}
+	if (!sessionFactory) {
+		const { launchClient } = require('./launcher');
+		const launched = await launchClient('teleagent', detected, {});
+		if (launched.status === 'failed') {
+			return { ...result, keepRunning: false, warning: `TeleAgent 配置已写入，但自动启动失败：${launched.message}` };
+		}
+	}
+	return { ...result, keepRunning: true };
 }
 
 async function rollbackTeleAgent(log, client, detected) {
 	let session;
+	let result;
 	try {
-		return await withSession(client, detected, log, async (created) => {
+		result = await withSession(client, detected, log, async (created) => {
 			session = created;
-			const result = await rollbackTeleAgentSession(created, log, client);
-			return { ...result, keepRunning: true };
+			return rollbackTeleAgentSession(created, log, client);
 		});
 	} finally {
 		if (session) session.close();
 	}
+	if (!sessionFactory) {
+		const { launchClient } = require('./launcher');
+		const launched = await launchClient('teleagent', detected, {});
+		if (launched.status === 'failed') {
+			return { ...result, keepRunning: false, warning: `TeleAgent 配置已回滚，但自动启动失败：${launched.message}` };
+		}
+	}
+	return { ...result, keepRunning: true };
 }
 
 function setTeleAgentSafeStorage(adapter) {

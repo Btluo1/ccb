@@ -23,11 +23,12 @@ const fakeStorage = {
 	decryptString: (buf) => Buffer.from(buf).reverse().toString('utf8'),
 };
 
-function makeSession(initial = [], failAction = '') {
+function makeSession(initial = [], failAction = '', failModel = '') {
 	let nextId = 100;
 	const state = {
 		models: initial.map((m) => ({ ...m })),
 		actions: [],
+		requests: [],
 		homeSelectedModel: 'default',
 		closed: 0,
 	};
@@ -53,11 +54,12 @@ function makeSession(initial = [], failAction = '') {
 				const results = [];
 				for (const item of JSON.parse(match[1])) {
 					state.actions.push(item.action);
-					if (item.action === failAction) {
+					state.requests.push(item);
+					const data = item.data || {};
+					if (item.action === failAction && (!failModel || data.model_id === failModel)) {
 						state.actions.push('FAILED:' + item.action);
 						return JSON.stringify({ ok: false, error: '模拟 ' + item.action + ' 失败' });
 					}
-					const data = item.data || {};
 					let result = {};
 					if (item.action === 'model.action.config_get') result = { custom_model_enable: true, retained: 'setting' };
 					if (item.action === 'model.action.list') result = { models: state.models.map((m) => ({ ...m })) };
@@ -184,6 +186,32 @@ describe('Marvis 模型写入', () => {
 		const encrypted = fs.readFileSync(client.marvisBackupFile, 'utf8');
 		expect(encrypted).not.toContain('old-secret');
 		expect(JSON.parse(encrypted).encryption).toBe('safeStorage.v1');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('单个模型校验失败时跳过失败项，保留其他模型并回退默认选择', async () => {
+		const { dir, client } = tempClient();
+		const session = makeSession([], 'model.action.validate', 'claude-opus-5');
+		marvis.setMarvisSafeStorage(fakeStorage);
+		const logs = [];
+		const result = await marvis.applyMarvisSession(session, cfg, (line) => logs.push(line), client);
+		expect(result).toMatchObject({ ok: true, models: 1, defaultModel: 'glm-5.3', skipped: ['claude-opus-5'] });
+		expect(result.warning).toContain('claude-opus-5');
+		expect(result.warning).toContain('模拟 model.action.validate 失败');
+		expect(session.state.models.filter((m) => m.display_name.startsWith('CCB ')).map((m) => m.model_id)).toEqual(['glm-5.3']);
+		expect(session.state.requests.filter((r) => r.action === 'model.action.create' && r.data.model_id === 'claude-opus-5')).toHaveLength(0);
+		expect(session.state.homeSelectedModel).toBe('custom:' + session.state.models.find((m) => m.model_id === 'glm-5.3').config_id);
+		expect(logs.join('\n')).toContain('claude-opus-5');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('所有模型校验失败时不写入任何模型', async () => {
+		const { dir, client } = tempClient();
+		const session = makeSession([], 'model.action.validate');
+		marvis.setMarvisSafeStorage(fakeStorage);
+		await expect(marvis.applyMarvisSession(session, cfg, () => {}, client)).rejects.toThrow(/全部失败/);
+		expect(session.state.models.filter((m) => m.display_name.startsWith('CCB '))).toHaveLength(0);
+		expect(session.state.actions).not.toContain('model.action.create');
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 

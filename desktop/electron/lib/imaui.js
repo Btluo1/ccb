@@ -6,9 +6,10 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const ENCRYPTION = 'safeStorage.v1';
-const UI_TIMEOUT_MS = 45000;
+const UI_TIMEOUT_MS = 150000;
 let safeStorageAdapter = null;
 let uiRunner = null;
+let uiWindowSession = null;
 
 function chatCompletionsUrl(apiBase) {
 	const base = String(apiBase || '').trim().replace(/\/+$/, '');
@@ -88,9 +89,17 @@ function runPowerShell(request) {
 }
 
 async function invokeUi(request, secrets = []) {
+	const session = uiWindowSession;
+	const wireRequest = session ? {
+		...request,
+		session: true,
+		...(session.state ? { windowState: session.state } : {}),
+	} : request;
 	try {
-		const result = uiRunner ? await uiRunner(request) : await runPowerShell(request);
+		const result = uiRunner ? await uiRunner(wireRequest) : await runPowerShell(wireRequest);
 		if (!result || result.ok !== true) throw new Error(result && result.error || 'ima 官方界面操作失败');
+		if (session && result.windowState) session.state = result.windowState;
+		if (request.operation === 'beginSession' && !session.state) throw new Error('ima 无感配置窗口初始化失败');
 		return result;
 	} catch (error) {
 		throw new Error(safeError(error, [...secrets, request.apiKey]));
@@ -273,7 +282,31 @@ async function applyImaSession(exe, rawCfg, log, client) {
 				}
 			} else {
 				attempt.created.push(modelName);
-				const result = await invokeUi(modelRequest('add', exe, cfg, modelName), [cfg.apiKey]);
+				log(`正在无感配置 ima 模型：${modelName}`);
+				let result;
+				for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
+					try {
+						result = await invokeUi(modelRequest('add', exe, cfg, modelName), [cfg.apiKey]);
+						if (tryIndex > 0 && result.status === 'exists') result = { ok: true, status: 'added' };
+					} catch (error) {
+						const slowUpstream = /ima 官方保存失败：校验失败，API接口长时间未响应/.test(error.message);
+						if (!slowUpstream && !/ima 官方保存未完成/.test(error.message)) {
+							throw new Error(`模型「${modelName}」${error.message}`);
+						}
+						const saved = await invokeUi({ operation: 'inspectModel', exePath: exe, modelName }, [cfg.apiKey]);
+						if (saved.exists) {
+							if (saved.apiUri !== cfg.apiUri) throw new Error(`模型「${modelName}」保存后读回接口地址不一致`);
+							result = { ok: true, status: 'added' };
+						} else {
+							if (tryIndex === 0 && slowUpstream) {
+								log(`模型「${modelName}」上游校验未响应，读回确认未保存后仅重试一次`);
+								continue;
+							}
+							throw new Error(`模型「${modelName}」${error.message}`);
+						}
+					}
+					if (result) break;
+				}
 				if (result.status === 'exists') attempt.created.splice(attempt.created.indexOf(modelName), 1);
 				existing.add(modelName);
 			}
@@ -302,7 +335,12 @@ async function applyImaSession(exe, rawCfg, log, client) {
 	} catch (error) {
 		const recoveryErrors = await restoreAttempt(exe, previous, attempt, log);
 		if (previous) saveSnapshot(client, previous);
-		else {
+		else if (recoveryErrors.length) {
+			saveSnapshot(client, {
+				version: 1, active: true, originalPreferred,
+				config: cfg, ownedModels: [...attempt.created], appliedAt: new Date().toISOString(),
+			});
+		} else {
 			try { fs.rmSync(backupFile(client), { force: true }); } catch {}
 		}
 		throw new Error(`${safeError(error, [cfg.apiKey, previous && previous.config && previous.config.apiKey])}${recoveryErrors.length ? '；失败恢复未全部完成，请使用回滚并检查 ima 模型设置' : '；已恢复本次写入前的状态'}`);
@@ -369,14 +407,35 @@ async function withRunningClient(client, detected, log, fn) {
 	const { findLaunchExe, launchClient, isClientRunning } = require('./launcher');
 	const exe = findLaunchExe(client, detected);
 	if (!exe) throw new Error('未找到 ima 程序位置，请点击「详情」手动选择安装目录');
-	if (!isClientRunning(client)) {
+	if (uiWindowSession) throw new Error('已有 ima 配置或回滚正在进行，请等待完成后再试');
+	const running = isClientRunning(client);
+	if (running === null) throw new Error('暂时无法确认 ima 进程状态，请稍后重试；未关闭或重启 ima');
+	if (!running) {
 		log('正在启动 ima，并等待官方模型设置页就绪…');
 		const launched = await launchClient(client.id, detected);
-		if (!launched || launched.status === 'error') throw new Error(launched && launched.message || 'ima 启动失败');
+		if (!launched || launched.status === 'failed') throw new Error(launched && launched.message || 'ima 启动失败');
 	} else {
-		log('复用正在运行的 ima，通过官方设置页写入，不关闭用户进程。');
+		log('复用正在运行的 ima，无感写入官方模型设置，不关闭用户进程。');
 	}
-	return fn(exe);
+	const session = { state: null };
+	uiWindowSession = session;
+	let failure = null;
+	try {
+		await invokeUi({ operation: 'beginSession', exePath: exe });
+		return await fn(exe);
+	} catch (error) {
+		failure = error;
+		throw error;
+	} finally {
+		try {
+			await invokeUi({ operation: 'endSession', exePath: exe });
+		} catch (error) {
+			if (failure) log(`ima 窗口状态恢复失败：${error.message}`);
+			else throw new Error(`ima 窗口状态恢复失败：${error.message}`);
+		} finally {
+			uiWindowSession = null;
+		}
+	}
 }
 
 async function writeIma(cfg, log, client, detected) {

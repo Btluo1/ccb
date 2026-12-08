@@ -31,6 +31,7 @@ const { writeAionClaw, rollbackAionClaw } = require('./aionclawwriter');
 const { writeEasyClaw, rollbackEasyClaw } = require('./easyclawwriter');
 const { writeTeleAgent, rollbackTeleAgent } = require('./teleagentui');
 const { writeIma, rollbackIma, setImaSafeStorage, setImaUiRunner } = require('./imaui');
+const claudeProxyManager = require('./claudeproxy-manager');
 
 const HOME = os.homedir();
 
@@ -980,24 +981,51 @@ function toQoderProviders(cfg) {
 	};
 }
 
+function toQoderIntlProvider(cfg) {
+	return {
+		providerId: 'ccb',
+		baseUrl: cfg.apiBase.replace(/\/+$/, ''),
+		apiKey: cfg.apiKey,
+		type: 'openai-compatible',
+		protocol: 'openai',
+		authType: 'bearer',
+		displayName: 'CCB',
+		model: pickDefaultModel(cfg),
+		models: cfg.models.map((model) => ({
+			model,
+			displayName: model,
+			contextWindow: QODER_DEFAULT_MAX_INPUT,
+			maxOutputTokens: 8192,
+			capabilities: {
+				vision: false,
+				thinking: { modes: [], supportsEffort: false, supportedEffortLevels: [] },
+			},
+		})),
+	};
+}
+
 const isOursQoder = (m) => m && typeof m.key === 'string' && m.key.startsWith(QODER_KEY_PREFIX);
 
 /** 把默认模型指向我们的模型：改 .models/default 的 key（保留 uid/scene 等原有字段）
  *  scene 各产品不同：Qoder IDE 为 app，QoderWork 为 assistant */
-function writeQoderDefaultModel(root, model, log, scene, label) {
+function writeQoderDefaultModel(root, model, log, scene, label, strict = false) {
 	const file = path.join(root, '.models', 'default');
 	let data = {};
 	if (fs.existsSync(file)) {
 		backupOnce(file, log);
 		try {
 			data = JSON.parse(readText(file));
-		} catch {
+		} catch (error) {
+			if (strict) throw new Error(`${file} 解析失败，已停止写入`);
 			data = {};
 		}
 	} else {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 	}
-	if (typeof data !== 'object' || data === null || Array.isArray(data)) data = {};
+	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+		if (strict) throw new Error(`${file} 不是 JSON 对象，已停止写入`);
+		data = {};
+	}
 	data.key = QODER_KEY_PREFIX + model;
 	if (!data.uid) {
 		const uid = qoderUid(root);
@@ -1012,7 +1040,7 @@ function writeQoderDefaultModel(root, model, log, scene, label) {
 /** 写加密 customs（免重启即时生效，尽力而为）；返回是否成功。
  *  provider：默认 'custom'（Qoder 系唯一透传条目 url 的通道，详见 toQoderCustoms
  *  注释；QoderWork 侧此前已实证，IDE 侧 2026-10-01 v4 起同样取 'custom'）。 */
-async function writeQoderCustoms(root, cfg, log, provider = 'custom') {
+async function writeQoderCustoms(root, cfg, log, provider = 'custom', options = {}) {
 	const uid = qoderUid(root);
 	const machineId = qoderMachineId(root);
 	if (!uid || !machineId) {
@@ -1030,11 +1058,14 @@ async function writeQoderCustoms(root, cfg, log, provider = 'custom') {
 			if (plain) {
 				try {
 					const arr = JSON.parse(plain);
-					if (Array.isArray(arr)) kept = arr.filter((m) => !isOursQoder(m));
-				} catch {
+					if (!Array.isArray(arr)) throw new Error('customs 明文不是数组');
+					kept = arr.filter((m) => !isOursQoder(m));
+				} catch (error) {
+					if (options.strict) throw new Error(`${customsPath} 明文解析失败，已停止写入`);
 					log('警告：原有 customs 明文解析失败，将保留为空数组（原文件已备份）');
 				}
 			} else {
+				if (options.strict) throw new Error(`${customsPath} 加密格式无法识别，已停止写入以保护原有模型`);
 				log('警告：原有 customs 格式无法识别（可能已升级加密格式），仅重写 CCB 条目（原文件已备份）');
 			}
 		}
@@ -1043,12 +1074,13 @@ async function writeQoderCustoms(root, cfg, log, provider = 'custom') {
 		log(`已写入 ${customsPath}（免重启即时生效）`);
 		return true;
 	} catch (e) {
+		if (options.strict) throw e;
 		log(`提示：加密缓存写入失败（${e.message}），已跳过；重启后配置同样生效。`);
 		return false;
 	}
 }
 
-async function rollbackQoderCustoms(root, log) {
+async function rollbackQoderCustoms(root, log, options = {}) {
 	const uid = qoderUid(root);
 	const machineId = qoderMachineId(root);
 	if (!uid || !machineId) return 0;
@@ -1059,6 +1091,11 @@ async function rollbackQoderCustoms(root, log) {
 		const plain = await qoderDecrypt(readText(customsPath), machineId);
 		const arr = plain ? JSON.parse(plain) : [];
 		const kept = (Array.isArray(arr) ? arr : []).filter((m) => !isOursQoder(m));
+		if (options.removeEmpty && !kept.length) {
+			fs.rmSync(customsPath);
+			log(`已删除 ${customsPath}（原文件不存在，且没有其它自定义模型）`);
+			return 1;
+		}
 		writeText(customsPath, await qoderEncrypt(JSON.stringify(kept, null, 2), machineId));
 		log(`已从 ${customsPath} 移除 CCB 模型`);
 		return 1;
@@ -1070,23 +1107,38 @@ async function rollbackQoderCustoms(root, log) {
 
 /** 写 settings.json 的 modelConfigs.customModels（明文主路径，Qoder 系桌面端与 IDE 共用）。
  *  保留用户其它设置字段与用户自建的自定义模型，只替换我们前缀下的条目。 */
-function writeQoderSettingsModels(root, cfg, log) {
+function writeQoderSettingsModels(root, cfg, log, options = {}) {
 	const settingsPath = path.join(root, 'settings.json');
 	let settings = {};
 	if (fs.existsSync(settingsPath)) {
 		backupOnce(settingsPath, log);
 		try {
 			settings = JSON.parse(readText(settingsPath));
-		} catch {
+		} catch (error) {
+			if (options.strict) throw new Error(`${settingsPath} 解析失败，已停止写入`);
 			log(`警告：${settingsPath} 解析失败，将重建配置对象（原文件已备份）`);
 			settings = {};
 		}
 	}
-	if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) settings = {};
+	if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) {
+		if (options.strict) throw new Error(`${settingsPath} 不是 JSON 对象，已停止写入`);
+		settings = {};
+	}
+	if (options.strict && settings.modelConfigs !== undefined
+		&& (typeof settings.modelConfigs !== 'object' || settings.modelConfigs === null || Array.isArray(settings.modelConfigs))) {
+		throw new Error(`${settingsPath} 的 modelConfigs 格式无法识别，已停止写入`);
+	}
+	if (options.strict && settings.providers !== undefined
+		&& (typeof settings.providers !== 'object' || settings.providers === null || Array.isArray(settings.providers))) {
+		throw new Error(`${settingsPath} 的 providers 格式无法识别，已停止写入`);
+	}
 	const mc =
 		settings.modelConfigs && typeof settings.modelConfigs === 'object' && !Array.isArray(settings.modelConfigs)
 			? settings.modelConfigs
 			: {};
+	if (options.strict && mc.customModels !== undefined && !Array.isArray(mc.customModels)) {
+		throw new Error(`${settingsPath} 的 modelConfigs.customModels 格式无法识别，已停止写入`);
+	}
 	const kept = (Array.isArray(mc.customModels) ? mc.customModels : []).filter((m) => !isOursQoder(m));
 	const entries = qoderEntries(cfg);
 	settings.modelConfigs = { ...mc, customModels: [...kept, ...entries.map(toQoderSettings)] };
@@ -1096,13 +1148,13 @@ function writeQoderSettingsModels(root, cfg, log) {
 		settings.providers && typeof settings.providers === 'object' && !Array.isArray(settings.providers)
 			? settings.providers
 			: {};
-	settings.providers = { ...providers, ccb: toQoderProviders(cfg) };
+	settings.providers = { ...providers, ccb: options.intlByok ? toQoderIntlProvider(cfg) : toQoderProviders(cfg) };
 	writeText(settingsPath, JSON.stringify(settings, null, 4));
 	log(`已写入 ${settingsPath}（${entries.length} 个 CCB 模型，含 0.5.14+ providers 通道）`);
 }
 
 /** 回滚 settings.json：优先还原备份，否则只移除 CCB 条目；返回改动处数 */
-function rollbackQoderSettingsModels(root, log) {
+function rollbackQoderSettingsModels(root, log, options = {}) {
 	const settingsPath = path.join(root, 'settings.json');
 	if (!fs.existsSync(settingsPath)) return 0;
 	if (restoreBackup(settingsPath, log)) return 1;
@@ -1124,6 +1176,16 @@ function rollbackQoderSettingsModels(root, log) {
 				else delete settings.providers;
 				changed = true;
 			}
+		}
+		if (options.removeEmpty && settings && settings.modelConfigs
+			&& Array.isArray(settings.modelConfigs.customModels) && !settings.modelConfigs.customModels.length
+			&& Object.keys(settings.modelConfigs).length === 1) {
+			delete settings.modelConfigs;
+		}
+		if (options.removeEmpty && settings && !Object.keys(settings).length) {
+			fs.rmSync(settingsPath);
+			log(`已删除 ${settingsPath}（CCB 首次写入前不存在）`);
+			return 1;
 		}
 		if (changed) {
 			writeText(settingsPath, JSON.stringify(settings, null, 4));
@@ -1151,7 +1213,79 @@ function rollbackQoderDefaultModel(root, log) {
 	return 0;
 }
 
+function qoderIntlSnapshots(root) {
+	const files = [path.join(root, 'settings.json'), path.join(root, '.models', 'default')];
+	const uid = qoderUid(root);
+	if (uid && qoderMachineId(root)) files.push(path.join(root, '.models', uid, 'customs'));
+	return files.map((file) => ({
+		file,
+		existed: fs.existsSync(file),
+		content: fs.existsSync(file) ? fs.readFileSync(file) : null,
+	}));
+}
+
+function restoreQoderIntlSnapshots(snapshots) {
+	const errors = [];
+	for (const snapshot of [...snapshots].reverse()) {
+		try {
+			if (snapshot.existed) writeText(snapshot.file, snapshot.content);
+			else fs.rmSync(snapshot.file, { force: true });
+		} catch (error) {
+			errors.push(`${snapshot.file}: ${error.message}`);
+		}
+	}
+	return errors;
+}
+
+async function verifyQoderIntl(root, cfg) {
+	const settings = JSON.parse(readText(path.join(root, 'settings.json')));
+	const provider = settings && settings.providers && settings.providers.ccb;
+	if (JSON.stringify(provider) !== JSON.stringify(toQoderIntlProvider(cfg))) {
+		throw new Error('Qoder providers.ccb 写入后校验失败');
+	}
+	const expected = cfg.models.map((model) => QODER_KEY_PREFIX + model);
+	const customModels = settings.modelConfigs && settings.modelConfigs.customModels;
+	const actual = Array.isArray(customModels) ? customModels.filter(isOursQoder).map((model) => model.key) : [];
+	if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Qoder 旧版模型通道写入后校验失败');
+	const selected = JSON.parse(readText(path.join(root, '.models', 'default')));
+	if (!selected || selected.key !== QODER_KEY_PREFIX + pickDefaultModel(cfg)) {
+		throw new Error('Qoder 默认模型写入后校验失败');
+	}
+	const uid = qoderUid(root);
+	const machineId = qoderMachineId(root);
+	const customsFile = uid && machineId ? path.join(root, '.models', uid, 'customs') : null;
+	if (customsFile && fs.existsSync(customsFile)) {
+		const plain = await qoderDecrypt(readText(customsFile), machineId);
+		const customs = plain ? JSON.parse(plain) : null;
+		const keys = Array.isArray(customs) ? customs.filter(isOursQoder).map((model) => model.key) : [];
+		if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error('Qoder 加密缓存写入后校验失败');
+	}
+}
+
+async function writeQoderIntl(cfg, log, client) {
+	const root = qoderRoot(client);
+	if (!fs.existsSync(root)) {
+		return { ok: false, error: `未找到 ${root} 目录，请先安装并启动一次 ${client.name}` };
+	}
+	const snapshots = qoderIntlSnapshots(root);
+	try {
+		writeQoderSettingsModels(root, cfg, log, { strict: true, intlByok: true });
+		await writeQoderCustoms(root, cfg, log, 'custom', { strict: true });
+		writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'app', client.name, true);
+		await verifyQoderIntl(root, cfg);
+	} catch (error) {
+		const rollbackErrors = restoreQoderIntlSnapshots(snapshots);
+		return {
+			ok: false,
+			error: `${error.message}；${rollbackErrors.length ? `自动恢复失败：${rollbackErrors.join('；')}` : '本次改动已恢复原文件'}`,
+		};
+	}
+	log(`完成。Qoder 国际版 0.6.2 原生 BYOK 已写入并通过读回校验；重启 ${client.name} 后默认使用 CCB ${pickDefaultModel(cfg)}。`);
+	return { ok: true };
+}
+
 async function writeQoder(cfg, log, client) {
+	if (client && client.id === 'qoder-intl') return writeQoderIntl(cfg, log, client);
 	const root = qoderRoot(client);
 	if (!fs.existsSync(root)) {
 		return { ok: false, error: `未找到 ${root} 目录，请先安装并启动一次 ${client.name}` };
@@ -1534,13 +1668,14 @@ function rollbackQoderCnProxySettings(client, log) {
 
 async function rollbackQoder(log, client) {
 	const root = qoderRoot(client);
+	const intl = client && client.id === 'qoder-intl';
 	let changed = 0;
 
 	/* settings.json：优先恢复备份，否则移除 CCB 条目 */
-	changed += rollbackQoderSettingsModels(root, log);
+	changed += rollbackQoderSettingsModels(root, log, { removeEmpty: intl });
 
 	/* 加密 customs：优先恢复备份，否则移除 CCB 条目后重新加密 */
-	changed += await rollbackQoderCustoms(root, log);
+	changed += await rollbackQoderCustoms(root, log, { removeEmpty: intl });
 
 	/* 默认模型：优先从备份恢复，无备份则清掉我们写入的缓存 */
 	changed += rollbackQoderDefaultModel(root, log);
@@ -1833,7 +1968,7 @@ async function writeQwenWork(cfg, log, client) {
 		ensureQwenWorkBridge(client, log);
 	} catch (e) {
 		await rollbackQwenWork(log, client);
-		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；本次配置已回滚` };
+		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；请将千问办公升级到最新版后重试；本次配置已回滚` };
 	}
 	log(`完成。启动 ${client.name} 后即可在模型列表中选择 CCB 模型。`);
 	return { ok: true };
@@ -3091,7 +3226,7 @@ function rollbackOpenCode(log, client) {
 
 /* ---------- Claude Code 桌面版（Claude Desktop 的 Code 标签页） ----------
  * 桌面端不读 ~/.claude/settings.json 的 ANTHROPIC_*；HKCU 用户策略只合并
- * 本通道的六个值，其它策略保持原样。 */
+ * 本通道的八个值，其它策略保持原样。 */
 const CLAUDE_POLICY_NAMES = [
 	'inferenceProvider',
 	'inferenceCredentialKind',
@@ -3099,12 +3234,19 @@ const CLAUDE_POLICY_NAMES = [
 	'inferenceGatewayApiKey',
 	'inferenceGatewayAuthScheme',
 	'inferenceModels',
+	'modelDiscoveryEnabled',
+	'alwaysStartWithDefaultModel',
 ];
 const CLAUDE_BACKUP_ENCRYPTION = 'safeStorage.v1';
 let claudeCodeSafeStorage = null;
+let claudeCodeProxy = claudeProxyManager;
 
 function setClaudeCodeSafeStorage(adapter) {
 	claudeCodeSafeStorage = adapter || null;
+}
+
+function setClaudeCodeProxy(adapter) {
+	claudeCodeProxy = adapter || claudeProxyManager;
 }
 
 function claudeSafeStorage() {
@@ -3135,7 +3277,7 @@ function claudeRegRead(root) {
 
 function claudeRegWrite(root, name, value) {
 	const match = /^(HKCU|HKLM)\\(.+)$/.exec(root);
-	const type = { REG_SZ: 'String', REG_EXPAND_SZ: 'ExpandString' }[value.type];
+	const type = { REG_SZ: 'String', REG_EXPAND_SZ: 'ExpandString', REG_DWORD: 'DWord' }[value.type];
 	if (!match || !type) throw new Error(`不支持的 Claude 策略写入格式：${name}`);
 	const hive = match[1] === 'HKCU' ? 'HKEY_CURRENT_USER' : 'HKEY_LOCAL_MACHINE';
 	const script = `$ErrorActionPreference = 'Stop'
@@ -3183,7 +3325,9 @@ function readClaudeBackup(file, policyKey) {
 		throw new Error('Claude 策略备份格式无效');
 	}
 	for (const name of CLAUDE_POLICY_NAMES) {
-		const value = data.values[name];
+		/* 1.0.38 及更早版本的备份没有两个布尔策略，缺失等同于原值不存在。 */
+		const value = data.values[name] ?? null;
+		data.values[name] = value;
 		if (value !== null && (!value || typeof value.type !== 'string' || typeof value.data !== 'string')) {
 			throw new Error('Claude 策略备份内容无效');
 		}
@@ -3248,7 +3392,7 @@ function restoreClaudeSnapshot(registry, snapshot) {
 	return errors;
 }
 
-function writeClaudeCode(cfg, log, client) {
+async function writeClaudeCode(cfg, log, client) {
 	const defaultModel = pickDefaultModel(cfg);
 	if (!defaultModel) throw new Error('没有可写入 Claude Code 的模型');
 	const base = String(cfg.anthropicBase || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '').replace(/\/+$/, '');
@@ -3264,27 +3408,40 @@ function writeClaudeCode(cfg, log, client) {
 	const attemptSnapshot = snapshotClaudeValues(policyKey, current);
 	createClaudeBackup(backupFile, policyKey, current);
 	const models = [...new Set([defaultModel, ...cfg.models.filter((id) => id !== defaultModel)])];
-	const next = {
-		inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
-		inferenceCredentialKind: { type: 'REG_SZ', data: 'static' },
-		inferenceGatewayBaseUrl: { type: 'REG_SZ', data: base },
-		inferenceGatewayApiKey: { type: 'REG_SZ', data: cfg.apiKey },
-		inferenceGatewayAuthScheme: { type: 'REG_SZ', data: 'bearer' },
-		inferenceModels: { type: 'REG_SZ', data: JSON.stringify(models) },
-	};
+	let proxySession = null;
+	let registryAttempted = false;
 	try {
-		for (const name of CLAUDE_POLICY_NAMES) registry.write(policyKey, name, next[name]);
+		proxySession = await claudeCodeProxy.begin({ upstream: base, models, defaultModel });
+		const next = {
+			inferenceProvider: { type: 'REG_SZ', data: 'gateway' },
+			inferenceCredentialKind: { type: 'REG_SZ', data: 'static' },
+			inferenceGatewayBaseUrl: { type: 'REG_SZ', data: proxySession.baseUrl },
+			inferenceGatewayApiKey: { type: 'REG_SZ', data: cfg.apiKey },
+			inferenceGatewayAuthScheme: { type: 'REG_SZ', data: 'bearer' },
+			modelDiscoveryEnabled: { type: 'REG_DWORD', data: '1' },
+			alwaysStartWithDefaultModel: { type: 'REG_DWORD', data: '1' },
+		};
+		registryAttempted = true;
+		for (const name of CLAUDE_POLICY_NAMES) {
+			if (name === 'inferenceModels') {
+				if (current && Object.hasOwn(current, name)) registry.delete(policyKey, name);
+			} else {
+				registry.write(policyKey, name, next[name]);
+			}
+		}
+		proxySession.commit();
 	} catch (error) {
-		const rollbackErrors = restoreClaudeSnapshot(registry, attemptSnapshot);
+		if (proxySession) proxySession.rollback();
+		const rollbackErrors = registryAttempted ? restoreClaudeSnapshot(registry, attemptSnapshot) : [];
 		throw new Error(`${error.message}；${rollbackErrors.length ? `原策略恢复失败：${rollbackErrors.join('；')}` : '已恢复原策略'}`);
 	}
 	log(`已备份 Claude 用户级策略到 ${path.basename(backupFile)}`);
-	log(`已写入 ${models.length} 个模型，默认模型：${defaultModel}`);
+	log(`已通过本地 CCB 目录配置 ${models.length} 个模型，默认模型：${defaultModel}`);
 	log('已配置 Anthropic Messages 网关（Bearer，Windows 用户托管策略）；Claude Desktop 完全重启后生效。');
 	return { ok: true };
 }
 
-function rollbackClaudeCode(log, client) {
+async function rollbackClaudeCode(log, client) {
 	const snapshot = readClaudeBackup(client.policyBackupFile, client.policyKey);
 	if (!snapshot) {
 		log('没有找到需要回滚的 Claude Code 策略备份。');
@@ -3292,7 +3449,8 @@ function rollbackClaudeCode(log, client) {
 	}
 	const errors = restoreClaudeSnapshot(claudeCodeRegistry, snapshot);
 	if (errors.length) throw new Error(errors.join('；'));
-	log('Claude Code 用户级策略已按原始类型和值回滚。');
+	await claudeCodeProxy.stop();
+	log('Claude Code 用户级策略已按原始类型和值回滚，本地 CCB 代理已停止。');
 	return { ok: true };
 }
 
@@ -3446,4 +3604,5 @@ module.exports = {
 	setImaUiRunner,
 	setClaudeCodeRegistry,
 	setClaudeCodeSafeStorage,
+	setClaudeCodeProxy,
 };

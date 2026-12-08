@@ -37,7 +37,8 @@ function tasklistHas(exeName) {
 function isClientRunning(client) {
 	if (client.exeRequiredSibling) {
 		const pids = desktopProcessIds(client);
-		return !!(pids && pids.length);
+		if (pids === null) return null;
+		return pids.length > 0;
 	}
 	if (client.exeNames) return client.exeNames.some(tasklistHas);
 	return false;

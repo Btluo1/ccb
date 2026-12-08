@@ -22,9 +22,11 @@ if (scriptDispatch) {
 }
 
 const { detectClients, getClient, validateCustomPath } = require('./lib/clients');
+const { withCurrentVersions, checkClientVersions } = require('./lib/clientversions');
 const { applyConfig, rollbackConfig, cleanupLegacyKiroEnv, isCursorProxyActive } = require('./lib/writers');
 const cursorproxy = require('./lib/cursorproxy');
 const qoderproxy = require('./lib/qoderproxy');
+const claudeProxyManager = require('./lib/claudeproxy-manager');
 const { launchClient } = require('./lib/launcher');
 const api = require('./lib/api');
 const auth = require('./lib/auth');
@@ -103,6 +105,7 @@ app.whenReady().then(() => {
 	 * 127.0.0.1:9182，不恢复的话 Cursor 的 AI 请求会一直连不上。密钥不入 store，
 	 * 用登录 token 现拉；未登录 / 已回滚 / 已切回 BYOK 时静默跳过。 */
 	resumeCursorProxy().catch((e) => console.log('[cursorproxy] 自动恢复失败：', e.message || e));
+	claudeProxyManager.resume().catch((e) => console.log('[claudeproxy] 自动恢复失败：', e.message || e));
 
 	mainWindow = createWindow();
 	mainWindow.webContents.on('console-message', (_e, level, message) => {
@@ -390,7 +393,10 @@ function stopQoderProxy() {
 
 /* ---------- 客户端 ---------- */
 /* fresh：清掉 MSIX 应用包（Codex 桌面版）的查询缓存再扫，「重新检测」才能发现刚装好的应用 */
-ipcMain.handle('clients:detect', () => detectClients(store.load().customPaths || {}, { fresh: true }));
+ipcMain.handle('clients:detect', () => withCurrentVersions(detectClients(store.load().customPaths || {}, { fresh: true })));
+ipcMain.handle('clients:checkVersions', () => checkClientVersions(
+	detectClients(store.load().customPaths || {}, { fresh: true }),
+));
 
 /* Qoder CN IDE 一键配置 v2（Plan B）：启动前准备 + 带代理环境变量启动 */
 function qoderCnLaunchOpts() {
@@ -426,7 +432,11 @@ function qoderCnLaunchOpts() {
 ipcMain.handle('clients:launch', async (_e, clientId) => {
 	if (typeof clientId !== 'string') return { status: 'failed', message: '参数无效' };
 	const detected = detectClients(store.load().customPaths || {}).find((c) => c.id === clientId);
-	const opts = clientId === 'qoder-cn' ? qoderCnLaunchOpts() : undefined;
+	const opts = clientId === 'qoder-cn'
+		? qoderCnLaunchOpts()
+		: clientId === 'claude-code'
+			? { preLaunch: () => claudeProxyManager.resume() }
+			: undefined;
 	return launchClient(clientId, detected, opts);
 });
 

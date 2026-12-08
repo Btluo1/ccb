@@ -175,8 +175,9 @@ const CLIENTS = [
 	{
 		id: 'qoder-intl', name: 'Qoder IDE', variant: '国际版', vendor: '阿里巴巴', site: 'qoder.com',
 		glyph: 'Q', accent: '#ea580c', mode: 'auto', writer: 'qoder', provider: 'openai',
-		appDirs: ['Qoder'],
-		exeNames: ['Qoder.exe'],
+		appDirs: ['Qoder', 'com.qoder.app.stable'],
+		exeNames: ['Qoder.exe', 'Qoder Launcher.exe'],
+		desktopLauncher: path.join('resources', 'launcher', 'Qoder Launcher.exe'),
 		cli: 'qoder',
 		homeDir: '.qoder',
 	},
@@ -619,8 +620,8 @@ function appxInfo(spec) {
 	let info = null;
 	try {
 		const query = spec.readManifest
-			? `$p = Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1; if ($p) { $a = (Get-AppxPackageManifest -Package $p.PackageFullName).Package.Applications.Application | Select-Object -First 1; [PSCustomObject]@{ PackageFamilyName = $p.PackageFamilyName; InstallLocation = $p.InstallLocation; AppId = $a.Id; Executable = $a.Executable } | ConvertTo-Json -Compress }`
-			: `Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1 PackageFamilyName,InstallLocation | ConvertTo-Json -Compress`;
+			? `$p = Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1; if ($p) { $a = (Get-AppxPackageManifest -Package $p.PackageFullName).Package.Applications.Application | Select-Object -First 1; [PSCustomObject]@{ PackageFamilyName = $p.PackageFamilyName; InstallLocation = $p.InstallLocation; Version = [string]$p.Version; AppId = $a.Id; Executable = $a.Executable } | ConvertTo-Json -Compress }`
+			: `Get-AppxPackage -Name '${spec.name}' | Select-Object -First 1 PackageFamilyName,InstallLocation,Version | ConvertTo-Json -Compress`;
 		const r = spawnSync(
 			'powershell',
 			['-NoProfile', '-NonInteractive', '-Command', query],
@@ -638,6 +639,7 @@ function appxInfo(spec) {
 					familyName: j.PackageFamilyName,
 					aumid: j.PackageFamilyName + '!' + (j.AppId || 'App'),
 					installLocation: dir || null,
+					version: j.Version ? String(j.Version) : null,
 					exe: accepted ? exe : null,
 				};
 			}
@@ -874,6 +876,28 @@ function detectOne(c, customPaths) {
 		if (exists(c.configDir)) {
 			result.installed = true;
 			result.evidence.push(`配置目录：${c.configDir}`);
+		}
+	}
+
+	if (c.desktopLauncher) {
+		const candidates = [
+			result.details.customResolvedExe,
+			result.details.exePath,
+			...((result.details.apps || []).map((app) => app.exe)),
+		].filter(Boolean);
+		for (const candidate of candidates) {
+			const dir = path.dirname(candidate);
+			const installRoot = path.basename(dir).toLowerCase() === 'launcher'
+				&& path.basename(path.dirname(dir)).toLowerCase() === 'resources'
+				? path.dirname(path.dirname(dir))
+				: dir;
+			const launcher = path.join(installRoot, c.desktopLauncher);
+			if (!exists(launcher)) continue;
+			const appExe = path.join(installRoot, 'Qoder.exe');
+			if (exists(appExe)) result.details.versionedExePath = appExe;
+			result.details.exePath = launcher;
+			result.evidence.push(`官方启动器：${launcher}`);
+			break;
 		}
 	}
 

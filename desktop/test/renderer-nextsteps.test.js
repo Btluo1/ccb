@@ -25,6 +25,10 @@ const CLIENTS = {
 		id: 'wb-cn', name: 'WorkBuddy', variant: '中国版', vendor: '腾讯',
 		writer: 'workbuddy', provider: 'codebuddy', installed: true, evidence: [], details: {},
 	},
+	'qwenwork-cn': {
+		id: 'qwenwork-cn', name: '千问办公', variant: '中国版', vendor: '阿里巴巴',
+		writer: 'qwenwork', provider: 'openai', installed: true, evidence: [], details: {},
+	},
 	kimi: {
 		id: 'kimi', name: 'Kimi', variant: '桌面版', vendor: '月之暗面',
 		writer: 'kimi', provider: 'openai', installed: true, evidence: [], details: {},
@@ -92,6 +96,7 @@ function makeCcb(client, applyResult, applied = [], launches = []) {
 			redeem: async () => ({}),
 		},
 		detectClients: async () => [client],
+		checkClientVersions: async () => [client],
 		applyConfig: async (id, config) => { applied.push({ id, config }); return applyResult; },
 		launchClient: async () => { launches.push(client.id); return { status: 'launched', message: '已启动' }; },
 		pickClientPath: async () => null,
@@ -120,13 +125,14 @@ function makeCcb(client, applyResult, applied = [], launches = []) {
 }
 
 /** 起一个真实渲染层（已登录、检测到一个客户端），返回 { dom, window, summary } */
-async function mount(clientId, applyResult) {
+async function mount(clientId, applyResult, detectedClients) {
 	const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
 	const { window } = dom;
 	dom.applied = [];
 	dom.launches = [];
 	window.HTMLElement.prototype.scrollIntoView = function () {};
 	window.ccb = makeCcb(CLIENTS[clientId], applyResult, dom.applied, dom.launches);
+	if (detectedClients) window.ccb.detectClients = async () => detectedClients;
 	window.eval(appJs);
 	await waitFor(() => window.document.querySelector('#viewMain').hidden === false);
 	return dom;
@@ -180,6 +186,24 @@ describe('一键配置完成后的后续步骤提示', () => {
 		dom.window.close();
 	});
 
+	it('千问办公桥接失败：错误与后续步骤均优先提示升级最新版', async () => {
+		const error = '千问办公主进程桥接失败：千问办公 app.asar 缺少有效的 out/renderer/assets/mermaid-GHXKKRXX-BmjJklh1.js，未修改文件；请将千问办公升级到最新版后重试；本次配置已回滚';
+		const dom = await mount('qwenwork-cn', { ok: false, log: ['桥接预检失败'], error });
+		const summary = await applyAll(dom);
+		const line = await waitFor(() => summary.querySelector('.as-line.fail'));
+		expect(textOf(line)).toContain('请将千问办公升级到最新版后重试');
+		expect(textOf(line)).toContain('本次配置已回滚');
+		const box = await waitFor(() => summary.querySelector('.as-steps.fail'));
+		const text = textOf(box);
+		expect(text).toContain('检查更新并升级到最新版');
+		expect(text).toContain('升级后重启千问办公');
+		expect(text).toContain('一键配置并启动');
+		expect(text).toContain('本次配置已回滚');
+		expect(text).not.toContain('稍等片刻');
+		expect(text).not.toContain('还差一步：先在客户端登录');
+		dom.window.close();
+	});
+
 	it('WorkBuddy 未登录：模型已写入但默认模型没设上，给出登录/手选两条路', async () => {
 		const dom = await mount('wb-cn', {
 			ok: true,
@@ -196,22 +220,56 @@ describe('一键配置完成后的后续步骤提示', () => {
 		dom.window.close();
 	});
 
-	it('Kimi 原生配置已激活但界面受官方限制：不得提示手选、重试或打开即用', async () => {
-		const dom = await mount('kimi', {
-			ok: true,
-			log: ['已写入 Kimi 原生 BYOK 来源 CCB'],
-			warning: '原生配置已写入，但当前环境未开放自定义模型界面',
-		});
-		const summary = await applyAll(dom);
-		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
-		const text = textOf(summary);
-		expect(textOf(box)).toContain('原生 BYOK 配置已写入');
-		expect(textOf(box)).toContain('官方可用性条件');
-		expect(text).toContain('当前环境未开放自定义模型界面');
-		expect(text).not.toContain('模型选择器里选一次');
-		expect(text).not.toContain('可稍后在「详情」中重试');
-		expect(text).not.toContain('打开即可使用');
-		expect(text).not.toContain('不需要再手动切换');
+	it('Kimi 桌面版从卡片、默认选择和手动配置教程中移除', async () => {
+		const dom = await mount('kimi', { ok: true, log: [] }, [CLIENTS.kimi, CLIENTS.zcode]);
+		const { window } = dom;
+		const doc = window.document;
+		expect(doc.querySelector('.client-card[data-client="kimi"]')).toBe(null);
+		const zcodeCard = doc.querySelector('.client-card[data-client="zcode"]');
+		expect(zcodeCard).not.toBe(null);
+		expect(zcodeCard.querySelector('input[type="checkbox"]').checked).toBe(true);
+
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#manualModal').hidden === false);
+		await waitFor(() => !doc.querySelector('#manualKeyRow .sum-item:nth-child(2) button').disabled);
+		const options = Array.from(doc.querySelectorAll('#manualClient option'));
+		expect(options.some((option) => option.value === 'kimi')).toBe(false);
+		expect(options.some((option) => option.value === 'zcode')).toBe(true);
+		dom.window.close();
+	});
+
+	it('客户端卡片使用六列紧凑布局并保留完整名称提示', async () => {
+		const css = fs.readFileSync(path.join(here, '..', 'renderer', 'style.css'), 'utf8');
+		expect(css).toMatch(/\.client-grid\s*\{[^}]*repeat\(6, minmax\(0, 1fr\)\)/);
+		expect(css).toMatch(/\.cicon\s*\{[^}]*width: 24px; height: 24px/);
+		const dom = await mount('zcode', { ok: true, log: [] });
+		const name = dom.window.document.querySelector('.client-card[data-client="zcode"] .cc-name');
+		expect(name.getAttribute('title')).toBe('ZCode');
+		dom.window.close();
+	});
+
+	it('客户端版本扫描展示当前版本、最新版本和升级状态', async () => {
+		const dom = await mount('qwenwork-cn', { ok: true, log: [] });
+		const { window } = dom;
+		const doc = window.document;
+		window.ccb.checkClientVersions = async () => [{
+			...CLIENTS['qwenwork-cn'],
+			versionInfo: {
+				current: '2.3.4-26113001', latest: '2.4.0', latestSource: 'updates.example.test',
+				status: 'update-available', message: '',
+			},
+		}];
+		doc.querySelector('#versionScanBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#versionScanBtn').disabled === false);
+		doc.querySelector('.detail-btn[data-detail="qwenwork-cn"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		const block = await waitFor(() => doc.querySelector('.versionblock.update'));
+		const text = textOf(block);
+		expect(text).toContain('当前版本：2.3.4-26113001');
+		expect(text).toContain('最新版本：2.4.0');
+		expect(text).toContain('需要升级');
+		expect(text).toContain('updates.example.test');
+		expect(textOf(doc.querySelector('#versionScanBtn'))).toBe('检测客户端版本');
+		await sleep(50);
 		dom.window.close();
 	});
 

@@ -151,6 +151,84 @@ it('ima 接入批量 applyConfig / rollbackConfig，不经过关闭进程守卫'
 	assert.equal(h.state.models.has('user-model'), true);
 });
 
+it('ima 当前设置页优先调用模型超链接，同时保留旧版文字入口', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	const link = source.indexOf("Find-Name $document '支持自定义模型' ([System.Windows.Automation.ControlType]::Hyperlink)");
+	const invokeLink = source.indexOf('Invoke-Element $links[0]', link);
+	const invokeLegacy = source.indexOf('Invoke-SelfOrParent $entries[0]', link);
+	assert.ok(link >= 0);
+	assert.ok(invokeLink > link);
+	assert.ok(invokeLegacy > invokeLink);
+});
+
+it('ima 兼容当前直接暴露文本的模型条目和旧版模型名容器', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Find-Class \$item '_modelName_' -IncludeOffscreen/);
+	assert.match(source, /\$names\.Count -eq 1\) \{ Get-ElementText \$names\[0\] \} else \{ Get-ElementText \$item \}/);
+});
+
+it('ima 兼容文本型模型菜单且不会重复切换已展开的菜单', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Find-Name \$Window \$Name \(\[System\.Windows\.Automation\.ControlType\]::MenuItem\)/);
+	assert.match(source, /Find-Name \$Window \$Name \(\[System\.Windows\.Automation\.ControlType\]::Text\)/);
+	assert.equal((source.match(/Current\.ClassName -notlike '\*t-popup-open\*'\) \{ Invoke-SelfOrParent \$more\[0\] 3 \}/g) || []).length, 2);
+	assert.match(source, /Invoke-SelfOrParent \$edit 3/);
+	assert.match(source, /Invoke-SelfOrParent \$delete 3/);
+});
+
+it('ima 兼容当前删除确认容器和按钮控件', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Get-AncestorByClass \$titleElement '_deleteConfirmDialog_'/);
+	assert.match(source, /Find-Name \$dialog '删除' \(\[System\.Windows\.Automation\.ControlType\]::Button\) -IncludeOffscreen/);
+});
+
+it('ima 批量配置支持超出视口的添加入口和首选模型行', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Find-Name \$Document '添加自定义模型' \(\[System\.Windows\.Automation\.ControlType\]::Text\) -IncludeOffscreen/);
+	assert.match(source, /Find-Name \$Document \$Label \(\[System\.Windows\.Automation\.ControlType\]::Text\) -IncludeOffscreen/);
+	assert.match(source, /Find-Class \$row '_option_' -IncludeOffscreen/);
+	assert.match(source, /Scroll-Element \$options\[0\]/);
+});
+
+it('ima 操作前激活精确主窗口并聚焦设置文档，避免后台遮挡', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Set-WindowForeground \$window/);
+	assert.match(source, /\$document\.SetFocus\(\)/);
+	assert.match(source, /SetForegroundWindow\(IntPtr handle\)/);
+});
+
+it('ima 无感会话保持窗口渲染、点击穿透，并恢复原始样式和最小化状态', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.equal((source.match(/function Set-WindowTransparency/g) || []).length, 1);
+	assert.match(source, /SetLayeredWindowAttributes\(\$handle, 0, 0, 2\)/);
+	assert.match(source, /\$styleValue -bor 0x80020/);
+	assert.match(source, /GetLayeredWindowAttributes/);
+	assert.match(source, /\$wasIconic = \[CcbImaWindow\]::IsIconic\(\$handle\)/);
+	assert.match(source, /\}\n    \[void\]\[CcbImaWindow\]::SetWindowLongPtr\(\$handle, -20, \[IntPtr\]\(\[long\]\$State\.style\)\)\n    if \(\[bool\]\$State\.wasIconic\)/);
+	assert.match(source, /if \(\[bool\]\$State\.wasIconic\) \{ \[void\]\[CcbImaWindow\]::ShowWindowAsync\(\$handle, 6\) \}/);
+	assert.match(source, /'beginSession'/);
+	assert.match(source, /'endSession'/);
+	assert.match(source, /finally \{[\s\S]*Restore-WindowState \$state/);
+	assert.match(source, /if \(-not \$script:Hidden\) \{ \$document\.SetFocus\(\) \}/);
+});
+
+it('ima 官方错误提示会立即终止保存，不再误等成超时', () => {
+	const source = fs.readFileSync(new URL('../electron/lib/ima-uia.ps1', import.meta.url), 'utf8');
+	assert.match(source, /Find-Class \$Window 't-message' -IncludeOffscreen/);
+	assert.match(source, /t-is-error/);
+	assert.match(source, /if \(\$saveResult -is \[string\]\) \{ throw \('ima 官方保存失败：'/);
+	assert.match(source, /if \(\$saveResult -ne \$true\)/);
+});
+
+it('ima 进程状态未知时明确停止，不触发关闭或重启', () => {
+	const launcher = fs.readFileSync(new URL('../electron/lib/launcher.js', import.meta.url), 'utf8');
+	const source = fs.readFileSync(new URL('../electron/lib/imaui.js', import.meta.url), 'utf8');
+	assert.match(launcher, /if \(pids === null\) return null/);
+	assert.match(source, /const running = isClientRunning\(client\)/);
+	assert.match(source, /if \(running === null\) throw new Error\('暂时无法确认 ima 进程状态，请稍后重试；未关闭或重启 ima'\)/);
+	assert.match(source, /if \(!running\) \{[\s\S]*launchClient\(client\.id, detected\)/);
+});
+
 it('ima 使用完整 chat completions 地址并规范化默认模型', () => {
 	assert.equal(chatCompletionsUrl('https://example.test/v1/'), 'https://example.test/v1/chat/completions');
 	assert.equal(chatCompletionsUrl('https://example.test/v1/chat/completions'), 'https://example.test/v1/chat/completions');
@@ -218,12 +296,113 @@ it('配置变化只更新 CCB 管理条目并清理上一轮不再选择的模�
 	assert.deepEqual(h.state.preferred, { ask: 'MiniMax-M4', copilot: 'MiniMax-M4' });
 });
 
+it('新增已生效但官方弹窗未关闭时读回完整地址并继续，不重复提交', async () => {
+	const h = makeHarness();
+	let inject = true;
+	setImaUiRunner(async (request) => {
+		const result = await h.runner(request);
+		if (inject && request.operation === 'add' && request.modelName === 'codeb-auto') {
+			inject = false;
+			throw new Error('ima 官方保存未完成，请检查网络或账号状态；不会重复提交');
+		}
+		return result;
+	});
+	const result = await applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client);
+	assert.equal(result.ok, true);
+	assert.equal(inject, false);
+	assert.equal(h.state.models.get('codeb-auto').apiUri, 'https://code.btluo.com/v1/chat/completions');
+	assert.equal(h.state.calls.filter((call) => call.operation === 'add' && call.modelName === 'codeb-auto').length, 1);
+	assert.ok(h.state.calls.some((call) => call.operation === 'inspectModel' && call.modelName === 'codeb-auto'));
+});
+
+it('上游校验未响应时先读回，再仅自动重试一次', async () => {
+	const h = makeHarness();
+	let failures = 1;
+	let addAttempts = 0;
+	setImaUiRunner(async (request) => {
+		if (request.operation === 'add' && request.modelName === 'codeb-auto') {
+			addAttempts += 1;
+			if (failures) {
+				failures -= 1;
+				throw new Error('ima 官方保存失败：校验失败，API接口长时间未响应');
+			}
+		}
+		return h.runner(request);
+	});
+	const result = await applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client);
+	assert.equal(result.ok, true);
+	assert.equal(failures, 0);
+	assert.equal(addAttempts, 2);
+	assert.equal(h.state.calls.filter((call) => call.operation === 'add' && call.modelName === 'codeb-auto').length, 1);
+	assert.ok(h.state.calls.some((call) => call.operation === 'inspectModel' && call.modelName === 'codeb-auto'));
+	assert.ok(h.log.some((line) => /仅重试一次/.test(line)));
+});
+
+it('上游自动重试仍失败时恢复配置且不进行第三次提交', async () => {
+	const h = makeHarness();
+	let addAttempts = 0;
+	setImaUiRunner(async (request) => {
+		if (request.operation === 'add' && request.modelName === 'codeb-auto') {
+			addAttempts += 1;
+			throw new Error('ima 官方保存失败：校验失败，API接口长时间未响应');
+		}
+		return h.runner(request);
+	});
+	await assert.rejects(applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client), /codeb-auto.*已恢复本次写入前/);
+	assert.equal(addAttempts, 2);
+	assert.equal(h.state.calls.filter((call) => call.operation === 'add' && call.modelName === 'codeb-auto').length, 0);
+	assert.equal(h.state.models.has('codeb-auto'), false);
+	assert.equal(h.state.models.has('glm-5.3'), false);
+	assert.equal(fs.existsSync(h.client.imaBackupFile), false);
+});
+
+it('新增保存超时但模型未出现时不误报成功，并恢复首次配置', async () => {
+	const h = makeHarness();
+	setImaUiRunner(async (request) => {
+		if (request.operation === 'add' && request.modelName === 'codeb-auto') {
+			throw new Error('ima 官方保存未完成，请检查网络或账号状态；不会重复提交');
+		}
+		return h.runner(request);
+	});
+	await assert.rejects(applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client), /已恢复本次写入前/);
+	assert.equal(h.state.models.has('codeb-auto'), false);
+	assert.equal(h.state.models.has('glm-5.3'), false);
+	assert.equal(h.state.models.has('user-model'), true);
+	assert.equal(fs.existsSync(h.client.imaBackupFile), false);
+});
+
 it('首次配置中途失败会删除本轮新增模型并恢复原始首选模型', async () => {
 	const h = makeHarness();
 	h.state.fail = (request) => request.operation === 'setPreferred' && request.scene === 'copilot';
 	await assert.rejects(applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client), /已恢复本次写入前/);
 	assert.equal(h.state.models.has('codeb-auto'), false);
 	assert.equal(h.state.models.has('glm-5.3'), false);
+	assert.equal(h.state.models.has('user-model'), true);
+	assert.deepEqual(h.state.preferred, { ask: 'official-ask', copilot: 'official-copilot' });
+	assert.equal(fs.existsSync(h.client.imaBackupFile), false);
+});
+
+it('首次配置恢复未完成时保留可回滚的加密备份', async () => {
+	const h = makeHarness();
+	let postCommitFailure = true;
+	let recoveryFailure = true;
+	setImaUiRunner(async (request) => {
+		if (recoveryFailure && request.operation === 'delete' && request.modelName === 'codeb-auto') {
+			recoveryFailure = false;
+			throw new Error('injected recovery failure');
+		}
+		const result = await h.runner(request);
+		if (postCommitFailure && request.operation === 'add' && request.modelName === 'codeb-auto') {
+			postCommitFailure = false;
+			throw new Error('injected post-commit failure');
+		}
+		return result;
+	});
+	await assert.rejects(applyImaSession('ima.copilot.exe', cfg(), h.log.push.bind(h.log), h.client), /失败恢复未全部完成/);
+	assert.equal(h.state.models.has('codeb-auto'), true);
+	assert.equal(fs.existsSync(h.client.imaBackupFile), true);
+	await rollbackImaSession('ima.copilot.exe', h.log.push.bind(h.log), h.client);
+	assert.equal(h.state.models.has('codeb-auto'), false);
 	assert.equal(h.state.models.has('user-model'), true);
 	assert.deepEqual(h.state.preferred, { ask: 'official-ask', copilot: 'official-copilot' });
 	assert.equal(fs.existsSync(h.client.imaBackupFile), false);
