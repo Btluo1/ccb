@@ -654,15 +654,29 @@ function runtimesFromLogs(client, logRoot) {
  *  首选 exe 同级的安装目录探测（不依赖日志），均无结果时再走日志兜底。
  *  返回多个候选的原因：fast-update 的版本目录副本与原始安装副本都可能被加载，
  *  只补一处会在客户端切换版本后失效——调用方对全部候选打补丁。 */
-function findQoderWorkRuntimes(client, log) {
+function findQoderWorkRuntimes(client, log, detected) {
 	const out = [];
-	const exe = findExeEverywhere(((client && client.exeNames) || []));
-	if (exe) {
+	const details = (detected && detected.details) || (client && client.details) || {};
+	const exes = [
+		details.versionedExePath,
+		details.customResolvedExe,
+		details.exePath,
+		...((details.apps || []).map((app) => app.exe)),
+	].filter(Boolean);
+	for (const exe of exes) {
 		for (const p of runtimeCandidatesIn(path.dirname(exe))) {
 			if (fs.existsSync(p) && !out.includes(p)) out.push(p);
 		}
-		if (out.length) log(`定位 worker runtime：${out[0]}`);
 	}
+	if (!out.length) {
+		const exe = findExeEverywhere(((client && client.exeNames) || []));
+		if (exe) {
+			for (const p of runtimeCandidatesIn(path.dirname(exe))) {
+				if (fs.existsSync(p) && !out.includes(p)) out.push(p);
+			}
+		}
+	}
+	if (out.length) log(`定位 worker runtime：${out[0]}`);
 	if (!out.length) {
 		for (const p of runtimesFromLogs(client)) {
 			if (!out.includes(p)) out.push(p);
@@ -674,8 +688,8 @@ function findQoderWorkRuntimes(client, log) {
 }
 
 /** 兼容入口：返回优先级最高的 runtime 路径，无则 null */
-function findQoderWorkRuntime(client, log) {
-	return findQoderWorkRuntimes(client, log)[0] || null;
+function findQoderWorkRuntime(client, log, detected) {
+	return findQoderWorkRuntimes(client, log, detected)[0] || null;
 }
 
 /* ---------- 补丁 / 回滚 ---------- */
@@ -964,7 +978,7 @@ function rollbackQoderWorkRuntime(file, log) {
 /* ---------- writers.js 集成入口 ---------- */
 
 /** 写入配置后调用：定位 runtime 并打补丁。返回 true=至少写入一处；失败 throw（调用方决定整体语义）。 */
-function ensureQoderWorkBridge(client, log) {
+function ensureQoderWorkBridge(client, log, detected) {
 	/* 显式跳过开关：格式类测试（roundtrip / dialogue-e2e）在合成环境验证
 	 * customs/agents.db/默认模型的写入格式，桥接另有专测（qoderbridge.test.js
 	 * 含真实 runtime 副本的字节级往返），且必须避免测试触碰真实 runtime 文件。 */
@@ -973,7 +987,7 @@ function ensureQoderWorkBridge(client, log) {
 		return false;
 	}
 	const name = (client && client.name) || '客户端';
-	const files = findQoderWorkRuntimes(client, log);
+	const files = findQoderWorkRuntimes(client, log, detected);
 	if (!files.length) {
 		throw new Error(`未定位到 ${name} 的 worker runtime，桥接补丁未生效（请先安装并启动一次 ${name} 再重新写入配置）`);
 	}
@@ -992,9 +1006,9 @@ function ensureQoderWorkBridge(client, log) {
 }
 
 /** 回滚时调用：定位 runtime 并还原。失败只记日志，不让回滚整体失败。 */
-function removeQoderWorkBridge(client, log) {
+function removeQoderWorkBridge(client, log, detected) {
 	let changed = false;
-	for (const file of findQoderWorkRuntimes(client, log)) {
+	for (const file of findQoderWorkRuntimes(client, log, detected)) {
 		try {
 			if (rollbackQoderWorkRuntime(file, log)) changed = true;
 		} catch (e) {

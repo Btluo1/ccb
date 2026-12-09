@@ -417,10 +417,23 @@ describe('一键配置完成后的后续步骤提示', () => {
 		});
 		const summary = await applyAll(dom);
 		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
-		expect(textOf(box)).toContain('部分同名模型未由 CCB 接管');
+		expect(textOf(box)).toContain('部分模型未完成配置，其余模型已生效');
 		expect(textOf(box)).toContain('已保留且未覆盖');
 		expect(textOf(summary)).not.toContain('打开即可使用');
 		expect(textOf(summary)).not.toContain('可稍后在「详情」中重试');
+		dom.window.close();
+	});
+
+	it('ima 校验失败模型会明确显示为已跳过，不误显示同名条目处理提示', async () => {
+		const dom = await mount('ima', {
+			ok: true, keepRunning: true, log: [],
+			warning: 'ima 官方校验未通过，已跳过 1 个模型：claude-fable-5.1；其余 1 个 CCB 模型已写入',
+		});
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
+		expect(textOf(box)).toContain('已跳过 1 个模型：claude-fable-5.1');
+		expect(textOf(box)).toContain('其余 1 个 CCB 模型已写入');
+		expect(textOf(box)).not.toContain('如需接管被保留的同名条目');
 		dom.window.close();
 	});
 

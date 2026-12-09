@@ -349,27 +349,28 @@ function qwenWorkAsarsFromExe(exe) {
 	return out;
 }
 
-function findQwenWorkAsars(client) {
-	const details = (client && client.details) || {};
+function findQwenWorkAsars(client, detected) {
+	const details = (detected && detected.details) || (client && client.details) || {};
 	const exes = [
-		details.exePath,
 		details.versionedExePath,
 		details.customResolvedExe,
+		details.exePath,
 		...((details.apps || []).map((a) => a.exe)),
 	].filter(Boolean);
-	if (!exes.length) {
+	let files = [...new Set(exes.flatMap(qwenWorkAsarsFromExe))];
+	if (!files.length) {
 		const found = findExeEverywhere((client && client.exeNames) || []);
-		if (found) exes.push(found);
+		if (found) files = qwenWorkAsarsFromExe(found);
 	}
-	return [...new Set(exes.flatMap(qwenWorkAsarsFromExe))];
+	return files;
 }
 
-function ensureQwenWorkBridge(client, log) {
+function ensureQwenWorkBridge(client, log, detected) {
 	if (process.env.CCB_QWENWORK_BRIDGE === 'off') {
 		log('CCB_QWENWORK_BRIDGE=off：跳过千问办公主进程桥接。');
 		return;
 	}
-	const files = findQwenWorkAsars(client);
+	const files = findQwenWorkAsars(client, detected);
 	if (!files.length) throw new Error('未找到千问办公当前版本的 resources/app.asar，请手动选择安装目录后重试');
 	for (const file of files) {
 		const changed = patchQwenWorkAsar(file, log);
@@ -377,9 +378,9 @@ function ensureQwenWorkBridge(client, log) {
 	}
 }
 
-function removeQwenWorkBridge(client, log) {
+function removeQwenWorkBridge(client, log, detected) {
 	let changed = false;
-	for (const file of findQwenWorkAsars(client)) {
+	for (const file of findQwenWorkAsars(client, detected)) {
 		try {
 			if (rollbackQwenWorkAsar(file, log)) changed = true;
 		} catch (e) {

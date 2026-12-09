@@ -436,6 +436,27 @@ describe('qoderbridge runtime 定位（SDK 包名 / fast-update 版本目录 / �
 		expect(qb.runtimesFromLogs({ appDirs: ['x'] }, dir)).toEqual([]);
 	});
 
+	it('自定义安装目录的 versionedExePath 贯穿 runtime 定位、桥接与回滚', () => {
+		const install = path.join(tmpRoot, 'custom-install', '0.5.21');
+		const exe = path.join(install, 'Qoder CN.exe');
+		const runtime = path.join(
+			install, 'resources', 'app.asar.unpacked', 'node_modules', '@qoder-ai',
+			'qoder-cn-agent-sdk', 'dist', '_worker', 'qoder-worker-runtime.obf.mjs',
+		);
+		fs.mkdirSync(path.dirname(exe), { recursive: true });
+		fs.writeFileSync(exe, 'isolated executable fixture');
+		fs.mkdirSync(path.dirname(runtime), { recursive: true });
+		fs.writeFileSync(runtime, SAMPLE);
+		const client = { id: 'qoder-app-cn', name: 'Qoder CN', appDirs: ['absent'], exeNames: ['absent.exe'] };
+		const detected = { details: { versionedExePath: exe, exePath: path.join(tmpRoot, 'Launcher.exe') } };
+		const files = qb.findQoderWorkRuntimes(client, () => {}, detected);
+		expect(files).toEqual([runtime]);
+		expect(qb.ensureQoderWorkBridge(client, () => {}, detected)).toBe(true);
+		expect(fs.readFileSync(runtime, 'utf8')).not.toBe(SAMPLE);
+		expect(qb.removeQoderWorkBridge(client, () => {}, detected)).toBe(true);
+		expect(fs.readFileSync(runtime, 'utf8')).toBe(SAMPLE);
+	});
+
 	it('未安装（无 exe、无日志）时返回空列表，且报错按客户端名而非一律 QoderWork', () => {
 		const client = {
 			id: 'qoder-app-cn', name: 'Qoder CN',

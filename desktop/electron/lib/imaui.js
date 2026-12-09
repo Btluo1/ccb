@@ -259,19 +259,24 @@ async function applyImaSession(exe, rawCfg, log, client) {
 	if (skipped.includes(cfg.defaultModel)) {
 		throw new Error('ima 已存在同名的默认模型且不属于 CCB，已停止写入；请先在 ima 中删除该条目或选择其他默认模型');
 	}
-	const ownedAfter = cfg.models.filter((name) => !skipped.includes(name));
-	const snapshot = {
-		version: 1, active: true, originalPreferred,
-		config: cfg, ownedModels: ownedAfter, appliedAt: new Date().toISOString(),
-	};
+	const ownedAfter = [];
+	const rejected = [];
+	const limited = [];
+	let limitReached = false;
+	const writeOrder = [cfg.defaultModel, ...cfg.models.filter((name) => name !== cfg.defaultModel)];
 	if (!previous) saveSnapshot(client, { version: 1, active: false, originalPreferred, config: null, ownedModels: [] });
 	const attempt = {
 		config: cfg, originalPreferred,
 		created: [], updated: [], deleted: [], preferredChanged: false,
 	};
 	try {
-		for (const modelName of cfg.models) {
+		for (const modelName of writeOrder) {
 			if (skipped.includes(modelName)) continue;
+			if (limitReached && !existing.has(modelName)) {
+				limited.push(modelName);
+				log(`ima 自定义模型数量已达到上限，跳过：${modelName}`);
+				continue;
+			}
 			if (existing.has(modelName)) {
 				const unchanged = previous && previous.config.apiUri === cfg.apiUri
 					&& previous.config.apiKey === cfg.apiKey && previous.config.models.includes(modelName);
@@ -280,35 +285,54 @@ async function applyImaSession(exe, rawCfg, log, client) {
 					const result = await invokeUi(modelRequest('update', exe, cfg, modelName, { expectedApiUri: previous.config.apiUri }), [cfg.apiKey, previous.config.apiKey]);
 					if (result.status === 'missing') attempt.updated.splice(attempt.updated.indexOf(modelName), 1);
 				}
+				ownedAfter.push(modelName);
 			} else {
 				attempt.created.push(modelName);
 				log(`正在无感配置 ima 模型：${modelName}`);
-				let result;
-				for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
-					try {
-						result = await invokeUi(modelRequest('add', exe, cfg, modelName), [cfg.apiKey]);
-						if (tryIndex > 0 && result.status === 'exists') result = { ok: true, status: 'added' };
-					} catch (error) {
-						const slowUpstream = /ima 官方保存失败：校验失败，API接口长时间未响应/.test(error.message);
-						if (!slowUpstream && !/ima 官方保存未完成/.test(error.message)) {
-							throw new Error(`模型「${modelName}」${error.message}`);
-						}
-						const saved = await invokeUi({ operation: 'inspectModel', exePath: exe, modelName }, [cfg.apiKey]);
-						if (saved.exists) {
-							if (saved.apiUri !== cfg.apiUri) throw new Error(`模型「${modelName}」保存后读回接口地址不一致`);
-							result = { ok: true, status: 'added' };
-						} else {
-							if (tryIndex === 0 && slowUpstream) {
-								log(`模型「${modelName}」上游校验未响应，读回确认未保存后仅重试一次`);
-								continue;
+				try {
+					let result;
+					for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
+						try {
+							result = await invokeUi(modelRequest('add', exe, cfg, modelName), [cfg.apiKey]);
+							if (tryIndex > 0 && result.status === 'exists') result = { ok: true, status: 'added' };
+						} catch (error) {
+							const slowUpstream = /ima 官方保存失败：校验失败，API接口长时间未响应/.test(error.message);
+							if (!slowUpstream && !/ima 官方保存未完成/.test(error.message)) {
+								throw new Error(`模型「${modelName}」${error.message}`);
 							}
-							throw new Error(`模型「${modelName}」${error.message}`);
+							const saved = await invokeUi({ operation: 'inspectModel', exePath: exe, modelName, waitMs: 15000 }, [cfg.apiKey]);
+							if (saved.exists) {
+								if (saved.apiUri !== cfg.apiUri) throw new Error(`模型「${modelName}」保存后读回接口地址不一致`);
+								result = { ok: true, status: 'added' };
+							} else {
+								if (tryIndex === 0 && slowUpstream) {
+									log(`模型「${modelName}」上游校验未响应，读回确认未保存后仅重试一次`);
+									continue;
+								}
+								throw new Error(`模型「${modelName}」${error.message}`);
+							}
 						}
+						if (result) break;
 					}
-					if (result) break;
+					if (result.status === 'exists') attempt.created.splice(attempt.created.indexOf(modelName), 1);
+					existing.add(modelName);
+					ownedAfter.push(modelName);
+				} catch (error) {
+					if (modelName === cfg.defaultModel || !/ima 官方保存失败：校验失败|ima 官方保存未完成|ima 官方保存失败：模型数量达到上限/.test(error.message)) throw error;
+					const saved = await invokeUi({ operation: 'inspectModel', exePath: exe, modelName, waitMs: 15000 }, [cfg.apiKey]);
+					if (saved.exists) {
+						if (saved.apiUri !== cfg.apiUri) throw new Error(`模型「${modelName}」校验失败后读回接口地址不一致`);
+						await invokeUi(modelRequest('delete', exe, cfg, modelName, { expectedApiUri: cfg.apiUri }), [cfg.apiKey]);
+					}
+					if (/ima 官方保存失败：模型数量达到上限/.test(error.message)) {
+						limitReached = true;
+						limited.push(modelName);
+						log(`ima 自定义模型数量已达到上限，跳过：${modelName}`);
+					} else {
+						rejected.push(modelName);
+						log(`模型「${modelName}」未完成 ima 官方校验，已跳过；其余模型继续配置`);
+					}
 				}
-				if (result.status === 'exists') attempt.created.splice(attempt.created.indexOf(modelName), 1);
-				existing.add(modelName);
 			}
 		}
 		for (const modelName of previous && previous.ownedModels || []) {
@@ -323,6 +347,9 @@ async function applyImaSession(exe, rawCfg, log, client) {
 			await invokeUi({ operation: 'setPreferred', exePath: exe, scene, modelName: cfg.defaultModel });
 		}
 		const after = await inspect(exe);
+		for (const modelName of [...rejected, ...limited]) {
+			if (after.models.includes(modelName)) throw new Error(`写后校验失败：未写入的模型「${modelName}」仍出现在列表中`);
+		}
 		for (const modelName of ownedAfter) {
 			if (!after.models.includes(modelName)) throw new Error(`写后校验失败：ima 中未找到模型「${modelName}」`);
 			const saved = await invokeUi({ operation: 'inspectModel', exePath: exe, modelName });
@@ -331,7 +358,10 @@ async function applyImaSession(exe, rawCfg, log, client) {
 		if (after.preferred.ask !== cfg.defaultModel || after.preferred.copilot !== cfg.defaultModel) {
 			throw new Error('写后校验失败：问问ima或我的copilot的首选模型未生效');
 		}
-		saveSnapshot(client, snapshot);
+		saveSnapshot(client, {
+			version: 1, active: true, originalPreferred,
+			config: { ...cfg, models: [...ownedAfter] }, ownedModels: [...ownedAfter], appliedAt: new Date().toISOString(),
+		});
 	} catch (error) {
 		const recoveryErrors = await restoreAttempt(exe, previous, attempt, log);
 		if (previous) saveSnapshot(client, previous);
@@ -347,11 +377,12 @@ async function applyImaSession(exe, rawCfg, log, client) {
 	}
 	log(`已通过 ima 官方模型设置写入 ${ownedAfter.length} 个 CCB 模型`);
 	log(`已将「问问ima」和「我的copilot」的首选模型设为 ${cfg.defaultModel}`);
-	let warning;
-	if (skipped.length) {
-		warning = `ima 已有 ${skipped.length} 个同名自定义模型，已保留且未覆盖；如要使用 CCB，请先在 ima 中删除对应同名条目后重试`;
-		log(warning);
-	}
+	const warnings = [];
+	if (rejected.length) warnings.push(`ima 官方校验未通过，已跳过 ${rejected.length} 个模型：${rejected.join('、')}；其余 ${ownedAfter.length} 个 CCB 模型已写入`);
+	if (limited.length) warnings.push(`ima 自定义模型数量已达到上限，未写入 ${limited.length} 个模型：${limited.join('、')}`);
+	if (skipped.length) warnings.push(`ima 已有 ${skipped.length} 个同名自定义模型，已保留且未覆盖；如要使用 CCB，请先在 ima 中删除对应同名条目后重试`);
+	for (const warning of warnings) log(warning);
+	const warning = warnings.join('；');
 	return { ok: true, models: ownedAfter.length, defaultModel: cfg.defaultModel, keepRunning: true, ...(warning ? { warning } : {}) };
 }
 

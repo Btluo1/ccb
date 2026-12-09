@@ -8,17 +8,24 @@ const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const PROGRAMS = path.join(LOCALAPPDATA, 'Programs');
 
-const EXE_SEARCH_ROOTS = [
+const EXE_SEARCH_ROOTS = [...new Set([
 	PROGRAMS,
 	LOCALAPPDATA,
+	APPDATA,
 	process.env.ProgramFiles || 'C:\\Program Files',
+	process.env.ProgramW6432,
 	process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
-];
+	process.env.ProgramData || 'C:\\ProgramData',
+	path.join(HOME, 'scoop', 'apps'),
+	path.join(HOME, 'Downloads'),
+	path.join(HOME, 'Desktop'),
+].filter(Boolean))];
 
 const APP_PATH_ROOTS = [
 	'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',
 	'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',
 	'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths',
+	'HKCU\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths',
 ];
 
 /**
@@ -500,9 +507,11 @@ function uninstallEntries() {
 					cur = { displayName, installLocation: null, displayIcon: null };
 					continue;
 				}
-				const m = /^\s*(DisplayIcon|InstallLocation)\s+REG_SZ\s+(.+?)\s*$/i.exec(line);
+				const m = /^\s*(DisplayName|DisplayIcon|InstallLocation)\s+REG_SZ\s+(.+?)\s*$/i.exec(line);
 				if (m && cur) {
-					if (m[1].toLowerCase() === 'displayicon') cur.displayIcon = m[2];
+					const field = m[1].toLowerCase();
+					if (field === 'displayname') cur.displayName = m[2];
+					else if (field === 'displayicon') cur.displayIcon = m[2];
 					else cur.installLocation = m[2];
 				}
 			}
@@ -513,18 +522,25 @@ function uninstallEntries() {
 	return out;
 }
 
-/** 开始菜单快捷方式指向的真实 exe：桌面客户端基本都会建，且路径一定对。
- *  直接扫 .lnk 二进制里的路径串（ANSI + UTF-16LE 两种编码），实测 121 个快捷方式只要 5ms。 */
+/** 快捷方式指向的真实 exe：开始菜单、桌面和任务栏固定项都走同一套解析。 */
 let shortcutCache = null;
 function startMenuTargets() {
 	if (shortcutCache) return shortcutCache;
 	const roots = [
-		path.join(APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
-		path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+		{ dir: path.join(APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), depth: 4 },
+		{ dir: path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'), depth: 4 },
+		{ dir: path.join(HOME, 'Desktop'), depth: 1 },
+		{ dir: path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Desktop'), depth: 1 },
+		{ dir: path.join(APPDATA, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'), depth: 1 },
+		...[process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]
+			.filter(Boolean)
+			.map((dir) => ({ dir: path.join(dir, 'Desktop'), depth: 1 })),
 	];
 	const lnks = [];
-	const walk = (dir, depth) => {
-		if (depth > 4) return;
+	const visited = new Set();
+	const walk = (dir, depth, maxDepth) => {
+		if (depth > maxDepth || visited.has(dir)) return;
+		visited.add(dir);
 		let entries;
 		try {
 			entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -533,11 +549,11 @@ function startMenuTargets() {
 		}
 		for (const e of entries) {
 			const p = path.join(dir, e.name);
-			if (e.isDirectory()) walk(p, depth + 1);
+			if (e.isDirectory()) walk(p, depth + 1, maxDepth);
 			else if (e.name.toLowerCase().endsWith('.lnk')) lnks.push(p);
 		}
 	};
-	for (const r of roots) walk(r, 0);
+	for (const root of roots) walk(root.dir, 0, root.depth);
 
 	const out = [];
 	for (const lnk of lnks) {
@@ -554,6 +570,28 @@ function startMenuTargets() {
 		}
 	}
 	shortcutCache = out;
+	return out;
+}
+
+let processCache = null;
+function runningProcessTargets() {
+	if (processCache) return processCache;
+	if (process.platform !== 'win32') return [];
+	const out = [];
+	try {
+		const r = spawnSync('powershell', [
+			'-NoProfile', '-NonInteractive', '-Command',
+			'Get-CimInstance Win32_Process | Select-Object Name,ExecutablePath | ConvertTo-Json -Compress',
+		], { encoding: 'utf8', timeout: 8000, windowsHide: true });
+		if (r.status === 0 && r.stdout && r.stdout.trim()) {
+			const parsed = JSON.parse(r.stdout.trim());
+			for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+				if (!item || typeof item.ExecutablePath !== 'string' || !item.ExecutablePath) continue;
+				out.push({ name: item.Name || path.basename(item.ExecutablePath), target: item.ExecutablePath });
+			}
+		}
+	} catch {}
+	processCache = out;
 	return out;
 }
 
@@ -576,13 +614,16 @@ function findExeDeep(dir, exeNames, depth = 3, accept = null) {
 	return null;
 }
 
-/** 依次从 App Paths → 开始菜单快捷方式 → 卸载表 DisplayIcon → 卸载表安装目录里找 exe */
+/** 依次从 App Paths → 运行进程 → 快捷方式 → 卸载表里找 exe。 */
 function findExeEverywhere(exeNames, accept = null) {
 	for (const name of exeNames || []) {
 		const p = regQueryExe(name);
 		if (p && (!accept || accept(p))) return p;
 	}
 	const wanted = (exeNames || []).map((n) => n.toLowerCase());
+	for (const p of runningProcessTargets()) {
+		if (wanted.includes(path.basename(p.target).toLowerCase()) && exists(p.target) && (!accept || accept(p.target))) return p.target;
+	}
 	for (const t of startMenuTargets()) {
 		if (wanted.includes(path.basename(t.target).toLowerCase()) && exists(t.target) && (!accept || accept(t.target))) return t.target;
 	}
@@ -655,9 +696,9 @@ function appxInfo(spec) {
 function regQueryInstallLocation(names) {
 	const wanted = names.map((n) => n.toLowerCase().replace(/\s+/g, ''));
 	for (const e of uninstallEntries()) {
-		const dn = e.displayName.toLowerCase().replace(/\s+/g, '');
+		const dn = (e.displayName || '').toLowerCase().replace(/\s+/g, '');
 		if (wanted.some((w) => dn === w || dn.startsWith(w))) {
-			const dir = e.installLocation.replace(/^"|"$/g, '').replace(/\\+$/, '');
+			const dir = (e.installLocation || '').replace(/^"|"$/g, '').replace(/\\+$/, '');
 			if (dir && exists(dir)) return dir;
 		}
 	}
@@ -679,17 +720,21 @@ function detectAppDirs(names, exeNames, accept = null) {
 		const userData = path.join(APPDATA, dir);
 		let exe = null;
 		for (const root of EXE_SEARCH_ROOTS) {
-			const candidates = [
-				path.join(root, dir, `${dir}.exe`),
-				path.join(root, dir, `${dir.replace(/\s+/g, '')}.exe`),
-			];
-			exe = candidates.find((p) => exists(p) && (!accept || accept(p))) || null;
+			const installDir = path.join(root, dir);
+			const base = path.basename(dir);
+			const directNames = [...new Set([
+				...(exeNames || []),
+				`${base}.exe`,
+				`${base.replace(/\s+/g, '')}.exe`,
+			])];
+			exe = findExeInDir(installDir, directNames, accept);
+			if (!exe && isDir(installDir)) exe = findExeDeep(installDir, exeNames, 2, accept);
 			if (exe) break;
 		}
 		if (!exe) {
 			/* 安装目录名常与 userData 名不同（如 WorkBuddy 装在 F:\rhhj\WorkBuddy） */
 			const loc = regQueryInstallLocation([dir]);
-			if (loc) exe = findExeInDir(loc, exeNames, accept);
+			if (loc) exe = findExeDeep(loc, exeNames, 2, accept);
 		}
 		if (exists(userData) || exe) {
 			found.push({ dir, userData, exe });
@@ -816,6 +861,8 @@ function detectOne(c, customPaths) {
 			}
 			result.details.apps = apps;
 			result.details.userData = apps[0].userData;
+			const appExe = (apps.find((app) => app.exe) || {}).exe;
+			if (appExe && !result.details.exePath) result.details.exePath = appExe;
 		}
 	}
 
@@ -927,13 +974,16 @@ function detectOne(c, customPaths) {
  *   「重新检测」对新装的这类客户端永远无效（缓存里还是旧快照），是
  *   「明明刚装好却检测不到」的一个真实根因。
  */
+function clearDetectionCaches() {
+	appxCache.clear();
+	appPathsCache.clear();
+	uninstallCache = null;
+	shortcutCache = null;
+	processCache = null;
+}
+
 function detectClients(customPaths, opts) {
-	if (opts && opts.fresh) {
-		appxCache.clear();
-		appPathsCache.clear();
-		uninstallCache = null;
-		shortcutCache = null;
-	}
+	if (opts && opts.fresh) clearDetectionCaches();
 	return CLIENTS.map((c) => detectOne(c, customPaths));
 }
 
@@ -942,8 +992,8 @@ function getClient(id) {
 }
 
 module.exports = {
-	CLIENTS, BRAND_ICONS, detectClients, getClient, APPDATA, HOME,
+	CLIENTS, BRAND_ICONS, detectClients, clearDetectionCaches, getClient, APPDATA, HOME,
 	whereCmd, regQueryUserEnv, regQueryExe, regQueryInstallLocation, findExeEverywhere,
-	uninstallEntries, startMenuTargets, findExeDeep, validateCustomPath, resolveCustomExe,
-	appxInfo,
+	uninstallEntries, startMenuTargets, runningProcessTargets, findExeDeep, detectAppDirs,
+	validateCustomPath, resolveCustomExe, appxInfo,
 };

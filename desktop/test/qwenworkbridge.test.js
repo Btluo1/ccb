@@ -187,4 +187,19 @@ describe('千问办公等长 BYOK 桥接', () => {
 		const files = bridge.findQwenWorkAsars({ details: { exePath: path.join(root, 'Launcher.exe') } });
 		expect(files).toEqual([current]);
 	});
+
+	it.each(['versionedExePath', 'customResolvedExe'])('detected.details.%s 定位自定义安装目录', (field) => {
+		const root = tempDir();
+		const install = path.join(root, 'portable', '2.3.4-test');
+		const current = path.join(install, 'resources', 'app.asar');
+		const exe = path.join(install, 'QwenWorkCN.exe');
+		fs.mkdirSync(path.dirname(current), { recursive: true });
+		fs.writeFileSync(current, 'current');
+		fs.writeFileSync(exe, 'isolated executable fixture');
+		const files = bridge.findQwenWorkAsars(
+			{ exeNames: ['absent-qwenwork.exe'] },
+			{ details: { [field]: exe, exePath: path.join(root, 'absent', 'Launcher.exe') } },
+		);
+		expect(files).toEqual([current]);
+	});
 });

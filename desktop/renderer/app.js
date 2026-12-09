@@ -970,11 +970,11 @@ function nextStepsHtml(c) {
 
 	if (c.writer === 'ima') {
 		return `<div class="as-steps ${r.warning ? 'warn' : 'ok'}">
-			<div class="as-steps-head">${r.warning ? ICON_WARN : ICON_OK}<span><b>${name}</b>：${r.warning ? '部分同名模型未由 CCB 接管' : 'CCB 模型已写入，两个首选模型均已设置'}</span></div>
+			<div class="as-steps-head">${r.warning ? ICON_WARN : ICON_OK}<span><b>${name}</b>：${r.warning ? '部分模型未完成配置，其余模型已生效' : 'CCB 模型已写入，两个首选模型均已设置'}</span></div>
 			${r.warning ? `<div class="as-steps-text">${esc(r.warning)}</div>` : ''}
 			<ol class="as-steps-list">
 				<li><b>问问ima</b> 和 <b>我的copilot</b> 的首选模型均已设为所选默认模型，新对话不需要再手动切换。</li>
-				<li>其他自定义模型、官方模型、知识库和既有会话保持不变。${r.warning ? '如需接管被保留的同名条目，请先确认并删除该用户条目，再重新一键配置。' : ''}</li>
+				<li>其他自定义模型、官方模型、知识库和既有会话保持不变。${r.warning && r.warning.includes('同名') ? '如需接管被保留的同名条目，请先确认并删除该用户条目，再重新一键配置。' : ''}</li>
 			</ol>
 		</div>`;
 	}

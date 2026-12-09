@@ -8,6 +8,8 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CcbImaWindow {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle, int command);
@@ -16,6 +18,8 @@ public static class CcbImaWindow {
     [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr handle, int index, IntPtr value);
     [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr handle, uint colorKey, byte alpha, uint flags);
     [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr handle, out uint colorKey, out byte alpha, out uint flags);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr handle, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 }
 '@
 
@@ -120,7 +124,9 @@ function Find-Class {
 
 function Get-SettingsDocument {
     param($Window)
-    $documents = @(Find-Name $Window 'ima设置' ([System.Windows.Automation.ControlType]::Document))
+    $documents = @(Find-Name $Window 'ima设置' ([System.Windows.Automation.ControlType]::Document) | Where-Object {
+        -not $_.Current.IsOffscreen
+    })
     if ($documents.Count -gt 1) { throw '检测到多个 ima 设置页面，已停止操作' }
     if ($documents.Count) { return $documents[0] }
     return $null
@@ -160,6 +166,7 @@ function Get-Dialog {
     $titles = @(Find-Name $Window $Title ([System.Windows.Automation.ControlType]::Text))
     $dialogs = @()
     foreach ($titleElement in $titles) {
+        if ($titleElement.Current.IsOffscreen) { continue }
         $dialog = Get-AncestorByClass $titleElement 'dialogWrap'
         if (-not $dialog -and $Title -eq '确定删除') {
             $dialog = Get-AncestorByClass $titleElement '_deleteConfirmDialog_'
@@ -264,22 +271,36 @@ function Ensure-ModelSettings {
     if (-not $script:Hidden) { $document.SetFocus() }
     $page = Get-ModelPageRoot $document
     if (-not $page) {
-        $links = @(Find-Name $document '支持自定义模型' ([System.Windows.Automation.ControlType]::Hyperlink))
-        if ($links.Count -gt 1) { throw '检测到多个 ima 模型设置入口，已停止操作' }
-        if ($links.Count -eq 1) {
-            Invoke-Element $links[0]
-        } else {
-            $entries = @(Find-Name $document '模型设置' ([System.Windows.Automation.ControlType]::Text))
-            if ($entries.Count -ne 1) {
-                if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
-                throw '未找到 ima 模型设置入口，请先在设置中打开模型设置'
-            }
-            Invoke-SelfOrParent $entries[0]
+        $sessionState = $script:Request.windowState
+        $restoreLayout = $script:Hidden -and $sessionState -and [bool]$sessionState.settingsOpen -and -not [bool]$sessionState.modelSettingsOpen
+        if ($restoreLayout) {
+            $handle = [IntPtr]([long]$sessionState.handle)
+            [void][CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, [int]$sessionState.left, [int]$sessionState.top,
+                [int]$sessionState.width, [int]$sessionState.height, 0x14)
         }
-        $page = Wait-For { Get-ModelPageRoot (Get-SettingsDocument $Window) } 15000
-        if (-not $page) {
-            if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
-            throw 'ima 模型设置页加载超时，请确认已登录且网络可用'
+        try {
+            $links = @(Find-Name $document '支持自定义模型' ([System.Windows.Automation.ControlType]::Hyperlink))
+            if ($links.Count -gt 1) { throw '检测到多个 ima 模型设置入口，已停止操作' }
+            if ($links.Count -eq 1) {
+                Invoke-Element $links[0]
+            } else {
+                $entries = @(Find-Name $document '模型设置' ([System.Windows.Automation.ControlType]::Text))
+                if ($entries.Count -ne 1) {
+                    if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
+                    throw '未找到 ima 模型设置入口，请先在设置中打开模型设置'
+                }
+                Invoke-SelfOrParent $entries[0]
+            }
+            $page = Wait-For { Get-ModelPageRoot (Get-SettingsDocument $Window) } 15000
+            if (-not $page) {
+                if (@(Find-Name $document '加载失败，请重试').Count) { throw 'ima 云端模型列表加载失败，请在客户端重试后再配置' }
+                throw 'ima 模型设置页加载超时，请确认已登录且网络可用'
+            }
+        } finally {
+            if ($restoreLayout) {
+                $handle = [IntPtr]([long]$sessionState.handle)
+                [void][CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, -32000, -32000, 0, 0, 0x15)
+            }
         }
     }
     $ready = Wait-For {
@@ -378,10 +399,15 @@ function Get-EditValue {
 function Close-Dialog {
     param($Window, $Dialog)
     if ($null -eq $Dialog) { return }
-    $closers = @(Find-Class $Dialog '_closeIcon_' -IncludeOffscreen | Where-Object { Test-Invoke $_ })
-    if ($closers.Count -ne 1) { return }
-    Invoke-Element $closers[0]
-    [void](Wait-For { if ($null -eq (Get-AnyModelDialog $Window)) { return $true }; return $null } 4000)
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $closers = @(Find-Class $Dialog '_closeIcon_' -IncludeOffscreen | Where-Object { Test-Invoke $_ })
+        if ($closers.Count -eq 1) { Invoke-Element $closers[0] }
+        $closed = Wait-For { if ($null -eq (Get-AnyModelDialog $Window)) { return $true }; return $null } 10000
+        if ($closed) { return }
+        $Dialog = Get-AnyModelDialog $Window
+        if ($null -eq $Dialog) { return }
+    }
+    throw 'ima 模型弹窗未能关闭，已停止以避免覆盖未保存内容'
 }
 
 function Get-ErrorToast {
@@ -474,6 +500,9 @@ function Read-Model {
     param($Window)
     $document = Ensure-ModelSettings $Window
     $item = Find-ModelItem $document ([string]$script:Request.modelName)
+    if (-not $item -and [int]$script:Request.waitMs -gt 0) {
+        $item = Wait-For { Find-ModelItem (Get-SettingsDocument $Window) ([string]$script:Request.modelName) } ([int]$script:Request.waitMs)
+    }
     if (-not $item) { return [pscustomobject]@{ ok = $true; exists = $false } }
     $dialog = Open-EditDialog $Window $document ([string]$script:Request.modelName)
     try {
@@ -608,6 +637,12 @@ function Set-WindowTransparency {
     if ($handle -eq [IntPtr]::Zero) { throw 'ima 主窗口不支持无感配置' }
     $wasIconic = [CcbImaWindow]::IsIconic($handle)
     Set-WindowForeground $Window
+    $settingsDocument = Get-SettingsDocument $Window
+    $settingsOpen = $null -ne $settingsDocument
+    $modelSettingsOpen = $settingsOpen -and $null -ne (Get-ModelPageRoot $settingsDocument)
+    $modelDialogOpen = $null -ne (Get-AnyModelDialog $Window)
+    $originalRect = New-Object CcbImaWindow+RECT
+    if (-not [CcbImaWindow]::GetWindowRect($handle, [ref]$originalRect)) { throw '无法读取 ima 窗口位置' }
     $originalStyle = [CcbImaWindow]::GetWindowLongPtr($handle, -20)
     $styleValue = $originalStyle.ToInt64()
     $wasLayered = ($styleValue -band 0x80000) -ne 0
@@ -615,10 +650,24 @@ function Set-WindowTransparency {
     $alpha = [byte]255
     $layeredFlags = [uint32]0
     if ($wasLayered) { [void][CcbImaWindow]::GetLayeredWindowAttributes($handle, [ref]$colorKey, [ref]$alpha, [ref]$layeredFlags) }
+    $moved = $false
     try {
         [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, [IntPtr]($styleValue -bor 0x80020))
         if (-not [CcbImaWindow]::SetLayeredWindowAttributes($handle, 0, 0, 2)) { throw '无法隐藏 ima 设置窗口内容' }
+        if (-not [CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, -32000, -32000, 0, 0, 0x15)) {
+            throw '无法将 ima 设置窗口移出屏幕'
+        }
+        $moved = $true
     } catch {
+        if ($moved) {
+            [void][CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, $originalRect.Left, $originalRect.Top,
+                ($originalRect.Right - $originalRect.Left), ($originalRect.Bottom - $originalRect.Top), 0x14)
+        }
+        if ($wasLayered) {
+            [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, $colorKey, $alpha, $layeredFlags)
+        } else {
+            [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, 0, 255, 2)
+        }
         [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, $originalStyle)
         throw
     }
@@ -634,12 +683,79 @@ function Set-WindowTransparency {
         alpha = [byte]$alpha
         layeredFlags = [uint32]$layeredFlags
         wasIconic = [bool]$wasIconic
+        left = [int]$originalRect.Left
+        top = [int]$originalRect.Top
+        width = [int]($originalRect.Right - $originalRect.Left)
+        height = [int]($originalRect.Bottom - $originalRect.Top)
+        previousForeground = [string]$PreviousForeground.ToInt64()
+        settingsOpen = [bool]$settingsOpen
+        modelSettingsOpen = [bool]$modelSettingsOpen
+        modelDialogOpen = [bool]$modelDialogOpen
     }
+}
+
+function Get-SettingsBackButton {
+    param($Document)
+    if ($null -eq $Document) { return $null }
+    $documentRect = $Document.Current.BoundingRectangle
+    $buttons = @(Find-Class $Document '_iconButton_' -IncludeOffscreen | Where-Object {
+        $rect = $_.Current.BoundingRectangle
+        -not $_.Current.IsOffscreen -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+        $rect.X -ge $documentRect.X -and $rect.X -lt ($documentRect.X + 60) -and
+        $rect.Y -ge $documentRect.Y -and $rect.Y -lt ($documentRect.Y + 60) -and
+        (Test-Invoke $_)
+    })
+    if ($buttons.Count -gt 1) { throw '检测到多个 ima 设置页返回按钮，窗口状态恢复已停止' }
+    if ($buttons.Count) { return $buttons[0] }
+    return $null
+}
+
+function Restore-SettingsPage {
+    param($Window, $State)
+    if ($null -eq $State) { return }
+    if (-not [bool]$State.modelDialogOpen) {
+        $dialog = Get-AnyModelDialog $Window
+        if ($dialog) { Close-Dialog $Window $dialog }
+    }
+    $document = Get-SettingsDocument $Window
+    if ([bool]$State.settingsOpen) {
+        if ([bool]$State.modelSettingsOpen -or -not $document) { return }
+        $back = Get-SettingsBackButton $document
+        if (-not $back) { return }
+        $handle = [IntPtr]([long]$State.handle)
+        [void][CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, [int]$State.left, [int]$State.top,
+            [int]$State.width, [int]$State.height, 0x14)
+        Invoke-Element $back
+        $returned = Wait-For {
+            $current = Get-SettingsDocument $Window
+            if ($current -and $null -eq (Get-SettingsBackButton $current)) { return $true }
+            return $null
+        } 10000
+        if (-not $returned) { throw 'ima 模型设置页未能返回原设置页，已停止以避免覆盖用户页面' }
+        return
+    }
+    if (-not $document) { return }
+    $documentRect = $document.Current.BoundingRectangle
+    $closers = @(Find-Class $document '_iconButton_' -IncludeOffscreen | Where-Object {
+        $rect = $_.Current.BoundingRectangle
+        -not $_.Current.IsOffscreen -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+        $rect.X -gt ($documentRect.X + $documentRect.Width - 60) -and
+        $rect.Y -lt ($documentRect.Y + 60) -and
+        (Test-Invoke $_)
+    })
+    if ($closers.Count -ne 1) { throw '无法唯一定位 ima 设置页关闭按钮，窗口状态恢复已停止' }
+    Invoke-Element $closers[0]
+    $closed = Wait-For { if ($null -eq (Get-SettingsDocument $Window)) { return $true }; return $null } 10000
+    if (-not $closed) { throw 'ima 设置页未能关闭，已停止以避免覆盖用户页面' }
 }
 
 function Restore-WindowState {
     param($State)
     $handle = [IntPtr]([long]$State.handle)
+    [void][CcbImaWindow]::SetWindowPos($handle, [IntPtr]::Zero, [int]$State.left, [int]$State.top,
+        [int]$State.width, [int]$State.height, 0x14)
     if ($State.wasLayered) {
         [void][CcbImaWindow]::SetLayeredWindowAttributes($handle, [uint32]$State.colorKey, [byte]$State.alpha, [uint32]$State.layeredFlags)
     } else {
@@ -647,6 +763,11 @@ function Restore-WindowState {
     }
     [void][CcbImaWindow]::SetWindowLongPtr($handle, -20, [IntPtr]([long]$State.style))
     if ([bool]$State.wasIconic) { [void][CcbImaWindow]::ShowWindowAsync($handle, 6) }
+    $currentForeground = [CcbImaWindow]::GetForegroundWindow()
+    $previousForeground = [IntPtr]([long]$State.previousForeground)
+    if ($currentForeground -eq $handle -and $previousForeground -ne [IntPtr]::Zero -and $previousForeground -ne $handle) {
+        [void][CcbImaWindow]::SetForegroundWindow($previousForeground)
+    }
     $script:Hidden = $false
 }
 
@@ -703,7 +824,10 @@ function Invoke-Request {
             'update' { return Update-Model $window }
             'delete' { return Delete-Model $window }
             'setPreferred' { return Set-Preferred $window }
-            'endSession' { return [pscustomobject]@{ ok = $true } }
+            'endSession' {
+                Restore-SettingsPage $window $state
+                return [pscustomobject]@{ ok = $true }
+            }
             default { throw '未知 ima UIA 操作' }
         }
     } finally {

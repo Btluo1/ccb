@@ -1713,7 +1713,7 @@ async function rollbackQoder(log, client) {
  *   - openCall guard 拦截 sk-ccb- 请求短路到中转，跳过服务端权益门禁。
  *   因此 CCB 模型现在可成为默认模型，.models/default 生效，无需手动选择。
  */
-async function writeQoderAppCn(cfg, log, client) {
+async function writeQoderAppCn(cfg, log, client, detected) {
 	const root = qoderRoot(client);
 	const settingsPath = path.join(root, 'settings.json');
 	/* 要求 settings.json 已存在：说明该客户端确实安装并启动过（否则会凭空造出配置目录） */
@@ -1739,7 +1739,7 @@ async function writeQoderAppCn(cfg, log, client) {
 	 *    的 Node worker（原生 gRPC → 网关），服务端按权益开关拒绝自定义模型。不打补丁配置必然
 	 *    不可用，因此桥失败如实报整体失败。 */
 	try {
-		ensureQoderWorkBridge(client, log);
+		ensureQoderWorkBridge(client, log, detected);
 	} catch (e) {
 		return { ok: false, error: `${client.name} runtime 桥接失败：${e.message}` };
 	}
@@ -1748,7 +1748,7 @@ async function writeQoderAppCn(cfg, log, client) {
 	return { ok: true };
 }
 
-async function rollbackQoderAppCn(log, client) {
+async function rollbackQoderAppCn(log, client, detected) {
 	const root = qoderRoot(client);
 	let changed = 0;
 
@@ -1762,7 +1762,7 @@ async function rollbackQoderAppCn(log, client) {
 	changed += rollbackQoderDefaultModel(root, log);
 
 	/* runtime 桥：还原 worker runtime 补丁（失败只记日志，不让回滚整体失败） */
-	if (removeQoderWorkBridge(client, log)) changed++;
+	if (removeQoderWorkBridge(client, log, detected)) changed++;
 
 	log(changed ? '回滚完成。请重启 Qoder CN。' : '没有找到需要回滚的内容。');
 	return { ok: true };
@@ -1888,7 +1888,7 @@ function writeQoderWorkDb(client, cfg, log) {
 	}
 }
 
-async function writeQoderWork(cfg, log, client) {
+async function writeQoderWork(cfg, log, client, detected) {
 	const root = qoderRoot(client);
 	/* 要求 .models 已存在：说明该客户端确实安装并登录过（否则会凭空造出配置目录） */
 	if (!fs.existsSync(path.join(root, '.models'))) {
@@ -1907,7 +1907,7 @@ async function writeQoderWork(cfg, log, client) {
 	 * 服务端按权益开关拒绝自定义模型（FORBIDDEN 100406），不打补丁配置必然不可用，
 	 * 因此桥失败要如实报整体失败（详见 qoderbridge.js 头注释）。 */
 	try {
-		ensureQoderWorkBridge(client, log);
+		ensureQoderWorkBridge(client, log, detected);
 	} catch (e) {
 		return { ok: false, error: `QoderWork runtime 桥接失败：${e.message}` };
 	}
@@ -1915,7 +1915,7 @@ async function writeQoderWork(cfg, log, client) {
 	return { ok: true };
 }
 
-async function rollbackQoderWork(log, client) {
+async function rollbackQoderWork(log, client, detected) {
 	const root = qoderRoot(client);
 	let changed = await rollbackQoderCustoms(root, log);
 
@@ -1946,13 +1946,13 @@ async function rollbackQoderWork(log, client) {
 	changed += rollbackQoderDefaultModel(root, log);
 
 	/* runtime 桥：还原 worker runtime 补丁（失败只记日志，不让回滚整体失败） */
-	if (removeQoderWorkBridge(client, log)) changed++;
+	if (removeQoderWorkBridge(client, log, detected)) changed++;
 
 	log(changed ? '回滚完成。请重启 QoderWork。' : '没有找到需要回滚的内容。');
 	return { ok: true };
 }
 
-async function writeQwenWork(cfg, log, client) {
+async function writeQwenWork(cfg, log, client, detected) {
 	const root = qoderRoot(client);
 	if (!fs.existsSync(path.join(root, '.models'))) {
 		return {
@@ -1965,16 +1965,16 @@ async function writeQwenWork(cfg, log, client) {
 	}
 	writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'qwork', client.name);
 	try {
-		ensureQwenWorkBridge(client, log);
+		ensureQwenWorkBridge(client, log, detected);
 	} catch (e) {
-		await rollbackQwenWork(log, client);
+		await rollbackQwenWork(log, client, detected);
 		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；请将千问办公升级到最新版后重试；本次配置已回滚` };
 	}
 	log(`完成。启动 ${client.name} 后即可在模型列表中选择 CCB 模型。`);
 	return { ok: true };
 }
 
-async function rollbackQwenWork(log, client) {
+async function rollbackQwenWork(log, client, detected) {
 	const root = qoderRoot(client);
 	let changed = 0;
 	const file = qoderWorkDbPath(client);
@@ -2000,7 +2000,7 @@ async function rollbackQwenWork(log, client) {
 		}
 	}
 	changed += rollbackQoderDefaultModel(root, log);
-	if (removeQwenWorkBridge(client, log)) changed++;
+	if (removeQwenWorkBridge(client, log, detected)) changed++;
 	log(changed ? '回滚完成。请重启千问办公。' : '没有找到需要回滚的内容。');
 	return { ok: true };
 }

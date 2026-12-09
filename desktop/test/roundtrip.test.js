@@ -1312,11 +1312,11 @@ describe('新增写入器端到端写入/回滚（临时目录）', () => {
 	it('千问办公：桥接预检失败时自动恢复数据库和默认模型', async () => {
 		const install = path.join(TMP, 'qwen-install', '2.3.4-test');
 		const asarFile = path.join(install, 'resources', 'app.asar');
+		const detected = { details: { customResolvedExe: path.join(install, 'QwenWorkCN.exe') } };
 		const restore = patchClient('qwenwork-cn', {
 			homeDir: '.ccb-test-tmp/qwen',
 			appDirs: ['.ccb-test-tmp/qwenapp'],
 			exeNames: [],
-			details: { exePath: path.join(install, 'QwenWorkCN.exe') },
 		});
 		try {
 			const root = path.join(TMP, 'qwen');
@@ -1342,9 +1342,10 @@ describe('新增写入器端到端写入/回滚（临时目录）', () => {
 			fs.mkdirSync(path.dirname(asarFile), { recursive: true });
 			fs.writeFileSync(asarFile, 'unsupported asar');
 
-			const result = await applyConfig('qwenwork-cn', CFG);
+			const result = await applyConfig('qwenwork-cn', CFG, detected);
 			expect(result.ok).toBe(false);
 			expect(result.error).toMatch(/千问办公主进程桥接失败/);
+			expect(result.error).toMatch(/app\.asar 头部无效/);
 			expect(result.error).toMatch(/请将千问办公升级到最新版后重试/);
 			expect(result.error).toMatch(/本次配置已回滚/);
 			expect(fs.readFileSync(defaultFile, 'utf8')).toBe(originalDefault);
