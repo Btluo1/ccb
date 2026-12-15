@@ -69,7 +69,7 @@ describe('Trae UI 自动化：写入器接线', () => {
 	it('Trae 系客户端都指向 traeui 写入器（CN 两客户端已合并为 TRAE CN 单条目）', () => {
 		const { CLIENTS } = require('../electron/lib/clients');
 		const traes = CLIENTS.filter((c) => /^trae/.test(c.id));
-		expect(traes.map((c) => c.id)).toEqual(['trae-intl', 'trae-cn', 'traework-intl']);
+		expect(traes.map((c) => c.id)).toEqual(['trae-intl', 'trae-cn']);
 		for (const c of traes) {
 			expect(c.writer).toBe('traeui');
 		}

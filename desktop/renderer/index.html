@@ -84,7 +84,7 @@
           <span class="step-no">1</span>
           <div>
             <div class="step-title">账户余额</div>
-            <div class="step-desc">全部模型按官方定价 2 折计费，按 token 用量从余额扣费；余额不足时，在下方输入兑换卡卡密即可充值，立即生效。</div>
+            <div class="step-desc">各模型价格与 Codeb 保持一致，按输入 / 输出 token 实际用量从余额扣费；具体单价见下方价格表，余额不足时输入兑换卡卡密即可充值。</div>
           </div>
         </div>
         <div class="hintbar" id="balanceHint" hidden></div>
@@ -109,8 +109,19 @@
         </div>
         <div class="status" id="redeemStatus"></div>
 
+        <details class="pricing-box" id="pricingBox">
+          <summary>模型价格（共 <span id="pricingCnt">0</span> 个 · 与 Codeb 同步）</summary>
+          <p class="pricing-rule" id="pricingRule">正在同步 Codeb 价格…</p>
+          <div class="pricing-scroll">
+            <table class="pricing-table">
+              <thead><tr><th>模型 / ID</th><th>类型</th><th>官方价<br>(入/出 $/1M)</th><th>Codeb 中转价<br>(入/出 $/1M 或计费单位)</th></tr></thead>
+              <tbody id="pricingRows"></tbody>
+            </table>
+          </div>
+        </details>
+
         <details class="models-box" id="modelsBox" style="display:none">
-          <summary>可用模型（共 <span id="modelCnt2">0</span> 个 · 全部自动配置）</summary>
+          <summary>可用模型（共 <span id="modelCnt2">0</span> 个 · 一键配置写入其中的文本对话模型）</summary>
           <div class="chips" id="modelChips"></div>
         </details>
       </section>
@@ -230,6 +241,20 @@
   <select id="manualClient" class="manual-select" aria-label="选择客户端"></select>
   <div id="manualKeyRow"></div>
   <div id="manualBody"></div>
+</div>
+
+<!-- 版本闸门：一键配置前检测到选中客户端不是最新版时弹出，硬拦截（不提供「继续配置」） -->
+<div class="modal-dim" id="upgradeDim" hidden></div>
+<div class="modal-card" id="upgradeModal" role="dialog" aria-labelledby="upgradeTitle" hidden>
+  <div class="modal-head">
+    <h2 id="upgradeTitle">请先把客户端升级为最新版</h2>
+    <button class="modal-close" id="upgradeClose" type="button" aria-label="关闭">×</button>
+  </div>
+  <p class="modal-sub">以下客户端不是最新版，旧版可能写不进配置或写入后不生效。请先在客户端内升级到最新版，再回来点「一键配置并启动」。</p>
+  <div id="upgradeList"></div>
+  <div class="modal-actions">
+    <button class="btn primary" id="upgradeOk" type="button">我知道了</button>
+  </div>
 </div>
 
 <!-- 新手引导：首次进入主界面自动弹出，可跳过，完成后不再展示。

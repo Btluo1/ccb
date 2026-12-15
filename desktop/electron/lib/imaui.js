@@ -43,9 +43,25 @@ function safeError(error, secrets = []) {
 		.slice(0, 500);
 }
 
+/**
+ * 定位 ima-uia.ps1 的真实文件路径。
+ *
+ * 打包后 __dirname 在 app.asar 归档内部，Electron 的 fs 读得到，但 powershell.exe
+ * 是外部进程、读不了归档路径（v1.0.40 打包版 ima 一键配置因此必然报「返回格式无效」）。
+ * asarUnpack 会把脚本释放到 app.asar.unpacked，必须走那个真实路径。
+ */
+function uiScriptPath() {
+	const packed = path.join(__dirname, 'ima-uia.ps1');
+	const marker = `${path.sep}app.asar${path.sep}`;
+	const at = packed.indexOf(marker);
+	if (at < 0) return packed;
+	const unpacked = packed.slice(0, at) + `${path.sep}app.asar.unpacked${path.sep}` + packed.slice(at + marker.length);
+	return fs.existsSync(unpacked) ? unpacked : packed;
+}
+
 function runPowerShell(request) {
 	return new Promise((resolve, reject) => {
-		const script = path.join(__dirname, 'ima-uia.ps1');
+		const script = uiScriptPath();
 		const child = spawn('powershell.exe', [
 			'-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
 			'-File', script,

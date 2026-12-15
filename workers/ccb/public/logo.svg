@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="ccbLogoTitle">
+	<title id="ccbLogoTitle">CCB · AI 编程助手一键配置</title>
+	<defs>
+		<linearGradient id="ccbGrad" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#2f6fed" />
+			<stop offset="1" stop-color="#7c5cd6" />
+		</linearGradient>
+	</defs>
+	<!-- 品牌方标：圆角方块（App Icon 比例）+ 渐变底 -->
+	<rect width="128" height="128" rx="28" fill="url(#ccbGrad)" />
+	<!-- 字母 C：圆头几何环，开口朝右 -->
+	<path d="M85.9 85.9 A31 31 0 1 1 85.9 42.1" fill="none" stroke="#ffffff" stroke-width="15" stroke-linecap="round" />
+	<!-- 终端提示符 >：从 C 的开口处流出，寓意「代码 / 一键执行」 -->
+	<path d="M56.5 50.5 L68.5 64 L56.5 77.5" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

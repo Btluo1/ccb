@@ -61,6 +61,14 @@ const CLIENTS = {
 		id: 'zcode', name: 'ZCode', variant: '', vendor: '智谱',
 		writer: 'zcode', provider: 'openai', installed: true, evidence: [], details: {},
 	},
+	jimeng: {
+		id: 'jimeng', name: '即梦', variant: '桌面版', vendor: '字节跳动',
+		writer: 'jimeng', provider: 'openai', installed: true, evidence: [], details: {},
+	},
+	loomy: {
+		id: 'loomy', name: 'Loomy', variant: '桌面版', vendor: '讯飞',
+		writer: 'loomy', provider: 'openai', installed: true, evidence: [], details: {},
+	},
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -80,7 +88,7 @@ async function waitFor(fn, timeout = 5000) {
 	}
 }
 
-function makeCcb(client, applyResult, applied = [], launches = []) {
+function makeCcb(client, applyResult, applied = [], launches = [], models = null) {
 	return {
 		appInfo: async () => ({ version: '0.0.0-test', platform: 'win32' }),
 		auth: {
@@ -91,7 +99,7 @@ function makeCcb(client, applyResult, applied = [], launches = []) {
 		},
 		api: {
 			profile: async () => ({ user: { username: 'tester', credits: 10 } }),
-			models: async () => ({ models: [{ id: 'codeb-auto' }, { id: 'glm-5.3' }] }),
+			models: async () => ({ models: models || [{ id: 'codeb-auto' }, { id: 'glm-5.3' }] }),
 			currentKey: async (provider) => ({ key: { apiKey: 'sk-ccb-testkey' }, ...(provider === 'anthropic' ? {} : { baseUrl: 'https://code.btluo.com/v1' }) }),
 			redeem: async () => ({}),
 		},
@@ -125,13 +133,13 @@ function makeCcb(client, applyResult, applied = [], launches = []) {
 }
 
 /** 起一个真实渲染层（已登录、检测到一个客户端），返回 { dom, window, summary } */
-async function mount(clientId, applyResult, detectedClients) {
+async function mount(clientId, applyResult, detectedClients, models) {
 	const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
 	const { window } = dom;
 	dom.applied = [];
 	dom.launches = [];
 	window.HTMLElement.prototype.scrollIntoView = function () {};
-	window.ccb = makeCcb(CLIENTS[clientId], applyResult, dom.applied, dom.launches);
+	window.ccb = makeCcb(CLIENTS[clientId], applyResult, dom.applied, dom.launches, models);
 	if (detectedClients) window.ccb.detectClients = async () => detectedClients;
 	window.eval(appJs);
 	await waitFor(() => window.document.querySelector('#viewMain').hidden === false);
@@ -201,6 +209,19 @@ describe('一键配置完成后的后续步骤提示', () => {
 		expect(text).toContain('本次配置已回滚');
 		expect(text).not.toContain('稍等片刻');
 		expect(text).not.toContain('还差一步：先在客户端登录');
+		dom.window.close();
+	});
+
+	it('千问办公版本不兼容（客户端比 CCB 新）：提示升级 CCB 而不是客户端', async () => {
+		const error = '千问办公主进程桥接失败：千问办公版本不兼容（缺少自定义模型选择器数据源锚点），未修改文件；当前 CCB 还不支持这个版本的千问办公，请升级 CCB 后重试；本次配置已回滚';
+		const dom = await mount('qwenwork-cn', { ok: false, log: ['桥接预检失败'], error });
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.fail'));
+		const text = textOf(box);
+		expect(text).toContain('升级 CCB 到最新版');
+		expect(text).toContain('千问办公不用动');
+		expect(text).toContain('一键配置并启动');
+		expect(text).not.toContain('检查更新并升级到最新版');
 		dom.window.close();
 	});
 
@@ -283,7 +304,7 @@ describe('一键配置完成后的后续步骤提示', () => {
 		expect(textOf(doc.querySelector('#manualKeyRow'))).not.toContain('https://code.btluo.com/v1');
 		expect(textOf(doc.querySelector('#manualBody'))).toContain('Static API key');
 		expect(textOf(doc.querySelector('#manualBody'))).toContain('Bearer');
-		expect(doc.querySelector('#manualBody pre').textContent).toContain('["glm-5.3"]');
+		expect(doc.querySelector('#manualBody pre').textContent).toContain('["codeb-auto","glm-5.3"]');
 		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
 		const summary = await applyAll(dom);
@@ -453,6 +474,88 @@ describe('一键配置完成后的后续步骤提示', () => {
 		await sleep(150);
 		expect(summary.querySelector('.as-steps')).toBe(null);
 		expect(textOf(summary)).toContain('打开即可使用');
+		dom.window.close();
+	});
+
+	it('即梦：只写精选清单里的模型——教程片段与一键配置都只带清单内的模型，成功后提示登录并在每个对话选一次 ccb- 模型', async () => {
+		const dom = await mount('jimeng', {
+			ok: true,
+			log: ['已写入 models.local.json（共 2 个模型，其中 CCB 2 个）'],
+			warning: '即梦的默认模型固定为官方模型，CCB 模型需在每个对话的模型选择器里手动选一次（带 ccb- 前缀）。',
+		}, undefined, [{ id: 'glm-5.3' }, { id: 'gpt-6.3-astra' }, { id: 'grok-4.7' }]);
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#manualModal').hidden === false);
+		await waitFor(() => !doc.querySelector('#manualKeyRow .sum-item:nth-child(2) button').disabled);
+		const manual = textOf(doc.querySelector('#manualBody'));
+		expect(manual).toContain('models.local.json');
+		expect(manual).toContain('dreamina-pc-agent.exe');
+		expect(manual).toContain('不要写');
+		expect(manual).toContain('每个新对话都要重新选一次');
+		expect(manual).toContain('精选的模型');
+		const snippet = doc.querySelector('#manualBody pre').textContent;
+		expect(snippet).toContain('"kind": "openai"');
+		expect(snippet).toContain('"base_url": "https://code.btluo.com/v1"');
+		expect(snippet).toContain('"api_key": "sk-ccb-testkey"');
+		expect(snippet).toContain('"ccb-gpt-6.3-astra"');
+		expect(snippet).not.toContain('glm-5.3');
+		expect(snippet).not.toContain('transport');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+		const summary = await applyAll(dom);
+		/* 一键配置也只把精选清单里的模型交给写入器 */
+		expect(dom.applied).toHaveLength(1);
+		expect(dom.applied[0].config.models).toEqual(['gpt-6.3-astra', 'grok-4.7']);
+		const box = await waitFor(() => summary.querySelector('.as-steps.warn'));
+		const text = textOf(box);
+		expect(text).toContain('已登录');
+		expect(text).toContain('ccb-gpt-6.3-astra');
+		expect(text).toContain('每个新对话都要重新选一次');
+		expect(text).toContain('没有可写通道');
+		expect(textOf(summary)).toContain('模型选择器里选一次 ccb- 前缀的模型');
+		dom.window.close();
+	});
+
+	it('即梦：目录里没有精选模型时，教程不给片段、详情面板说明原因', async () => {
+		const dom = await mount('jimeng', { ok: true, log: [] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#manualModal').hidden === false);
+		/* 等懒获取的密钥回来再关窗口，否则 openManual 会在窗口关闭后继续 renderManual */
+		await waitFor(() => !doc.querySelector('#manualKeyRow .sum-item:nth-child(2) button').disabled);
+		const manual = textOf(doc.querySelector('#manualBody'));
+		expect(manual).toContain('精选的模型');
+		expect(manual).toContain('gpt-6.3-astra');
+		expect(doc.querySelector('#manualBody pre')).toBe(null);
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		dom.window.close();
+	});
+
+	it('Loomy：教程走官方「添加服务商」通道，成功后说明新对话用 CCB、已有对话保留原模型', async () => {
+		const dom = await mount('loomy', { ok: true, log: ['已写入 config.json'] });
+		const { window } = dom;
+		const doc = window.document;
+		doc.querySelector('#manualBtn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+		await waitFor(() => doc.querySelector('#manualModal').hidden === false);
+		await waitFor(() => !doc.querySelector('#manualKeyRow .sum-item:nth-child(2) button').disabled);
+		const manual = textOf(doc.querySelector('#manualBody'));
+		expect(manual).toContain('设置 → 通用 → 模型');
+		expect(manual).toContain('添加服务商');
+		expect(manual).toContain('OpenAI Chat Completions');
+		expect(manual).toContain('https://code.btluo.com/v1');
+		expect(manual).toContain('不要');
+		expect(manual).toContain('provider-custom-ccb');
+		const snippet = doc.querySelector('#manualBody pre').textContent;
+		expect(snippet).toContain('glm-5.3');
+		doc.querySelector('#manualClose').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+		const summary = await applyAll(dom);
+		const box = await waitFor(() => summary.querySelector('.as-steps.ok'));
+		const text = textOf(box);
+		expect(text).toContain('新建对话');
+		expect(text).toContain('已有对话保留');
 		dom.window.close();
 	});
 });

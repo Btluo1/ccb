@@ -2,7 +2,7 @@
  * Trae 系「一键添加自定义模型」——通过 CDP 驱动客户端自带的「添加模型」界面
  *
  * 为什么必须这么做（逐条取证见 clients.js / writers.js 的说明）：
- * Trae / TRAE CN / TraeWork 的模型列表 `AI.agent.model.model_list_map` 只是**服务端
+ * Trae / TRAE CN 的模型列表 `AI.agent.model.model_list_map` 只是**服务端
  * 模型目录的本地缓存**，客户端启动即整表重取覆盖——本地文件写入必被清掉（实测写入
  * 171 条后启动客户端即归零、内容字节级还原）。自定义模型的权威存储是 Trae 账号
  * （服务端 RPC add_custom_model），本地无任何可写入口。
@@ -31,6 +31,20 @@
  *   - 主窗口是 solo-lite.html（SOLO 形态），调试目标里另有一个常驻的
  *     floatingButton.html 浮窗排在 /json/list 第一位——固定连 pages[0] 会
  *     永远等不到选择器，waitForWorkbench 已改为全目标池扫描（见其注释）。
+ *
+ * 2026-12-12 适配 Trae 国际版 3.5.104（TraeCode，装在 F:\C_Data\Local\Programs\Trae）
+ * 与 TRAE CN 3.4.33，两版架构相同，只读探测结论：
+ *   - 服务 token、add_custom_model 字段、model_list 形状、选择器与四个占位符全部未变；
+ *   - 模块管理器新增 initialize(instantiationService)（幂等，内部依次 prepare →
+ *     registerComponents → injectServiceCollection → bootstrap → 开 barrier），
+ *     且内部方法/属性名在国际版被压缩（_loadedModule→c、prepareModule→r…），
+ *     故服务发现改为「按形状扫管理器自身属性 + initialize 兜底」，不再依赖属性名；
+ *   - getModelList 新增返回 disable_custom_model（账号级策略）：为真直接判失败，
+ *     不再降级 UI 白跑几分钟；
+ *   - 自定义模型 provider 除 custom_openai_compatible 外新增
+ *     custom_anthropic_compatible / custom_responses_compatible，CCB 仍走 openai 兼容；
+ *   - 国际版主窗口只有 workbench.html（无 solo-lite / 浮窗），CN 是 solo-lite.html
+ *     + workbench.html + floatingChat.html 浮窗。
  *
  * 约束：
  *   - 客户端必须已登录 Trae 账号（未登录时无法提交自定义模型；
@@ -761,20 +775,24 @@ async function selectModel(cdp, displayName, log) {
  *   React fiber → chat 组件 context → workbench 全局 serviceCollection
  *   （437 entry，key 是 decorator 函数本体，按 key.toString() 匹配拿 entry）
  *   → instantiationService.resolveSingletonInstance 解析 IICubeAiChatModuleManager
- *   → prepareModule() → 补 _instantiationService → injectServiceCollection()
- *   → bootstrap()（这三步就是 app 打开 chat 视图时的懒初始化，幂等）
- *   → mgr._loadedModule = chat bundle 真身 ESM 实例
- *     （自己 import 会拿到全新模块实例、内部状态为空，必须用真身）
+ *   → 先按形状扫管理器自身属性找已加载的 chat 模块（判据 v.default.Container）：
+ *     3.4 CN 叫 _loadedModule，3.5 国际版被压成单字母 c，属性名不可依赖；命中即
+ *     客户端自己加载的真身（自己 import 会拿到全新模块实例、内部状态为空，必须用真身），
+ *     此时绝不能再触发一次 bootstrap；
+ *   → 没找到才调新架构的 initialize(instantiationService)（幂等一站式），再不行才退到
+ *     旧架构三连 prepareModule() → 补 _instantiationService → injectServiceCollection() → bootstrap()；
  *   → mod.default.Container.getInstance() → container.resolve(token) = ModelAPIService。
  *
- * 三个实测踩坑（新版本排查时优先对照）：
+ * 实测踩坑（新版本排查时优先对照）：
  *   ① 凭证/云连接未就绪时 RPC 挂起且返回空列表——启动后 ~35s 才就绪，
  *      求值超时必须放宽（evaluateLong 60s+），列表就绪要轮询重试；
  *   ② 成功响应 message==='success'；服务层 catch 吞错返回 {code:0,message:<异常串>}，
  *      不能把「message 非空」当成功（第一轮实测 29 个全成功却被误判失败）；
  *   ③ UI 表单 → 请求字段映射（bundle 逆向）：provider='custom_openai_compatible'、
  *      base_url=裸 base + '/chat/completions'（等价 UI 的「拼接」模式）、
- *      auth_type=0(API_KEY)、thinking_enable=0(FollowDefault)。
+ *      auth_type=0(API_KEY)、thinking_enable=0(FollowDefault)；
+ *   ④ 3.4+/3.5 的 getModelList 会带 disable_custom_model（账号级策略）：为真时
+ *      add_custom_model 必然被拒，列表轮询要立刻收口并直接判失败，不能降级 UI。
  */
 
 /** 页面侧：解析 ModelAPIService 实例并挂到 window.__CCB_MODEL_SVC（只找服务，不发 RPC） */
@@ -808,13 +826,32 @@ const RPC_FIND_SERVICE = `(async function(){
 		}
 	}
 	for (var r = 0; r < roots.length; r++) walkFiber(roots[r], 0);
-	var sc = colls[0] || null;
-	if (!sc) return JSON.stringify({ ok: false, err: 'no-serviceCollection' });
+	/* 页面里不止一个「serviceCollection」形似物（3.5.104 实测 colls[0] 连 getEntries 都没有），
+	 * 必须逐个取条目，认准注册了 IICubeAiChatModuleManager 的那个；都没有就退到条目最多的，
+	 * 让后面的 no-module-manager 报错保持原样 */
 	var ents = [];
-	try { ents = Array.from(sc.getEntries()); } catch (e) { try { ents = Array.from(sc._entries); } catch (e2) {} }
+	var fallback = [];
+	var seenColls = new Set();
+	for (var ci = 0; ci < colls.length; ci++) {
+		var cand = colls[ci];
+		if (!cand || seenColls.has(cand)) continue;
+		seenColls.add(cand);
+		var list = null;
+		try { list = Array.from(cand.getEntries()); } catch (e) { try { list = Array.from(cand._entries); } catch (e2) { list = null; } }
+		if (!list || !list.length) continue;
+		var hasMgr = false;
+		for (var i = 0; i < list.length; i++) {
+			try { if (String(list[i][0]) === 'IICubeAiChatModuleManager') { hasMgr = true; break; } } catch (e) {}
+		}
+		if (hasMgr) { ents = list; break; }
+		if (list.length > fallback.length) fallback = list;
+	}
+	if (!ents.length) ents = fallback;
+	if (!ents.length) return JSON.stringify({ ok: false, err: 'no-serviceCollection' });
+	function keyText(k) { try { return String(k); } catch (e) { return ''; } }
 	function entry(name) {
 		for (var i = 0; i < ents.length; i++) {
-			try { if (String(ents[i][0]) === name) return { dec: ents[i][0], val: ents[i][1] }; } catch (e) {}
+			try { if (keyText(ents[i][0]) === name) return { dec: ents[i][0], val: ents[i][1] }; } catch (e) {}
 		}
 		return null;
 	}
@@ -832,12 +869,30 @@ const RPC_FIND_SERVICE = `(async function(){
 	}
 	var mgr = resolveSvc('IICubeAiChatModuleManager');
 	if (!mgr) return JSON.stringify({ ok: false, err: 'no-module-manager' });
-	var mod = null;
-	try { mod = await mgr.prepareModule(); } catch (e) {}
-	if (!mgr._instantiationService && ie && ie.val) mgr._instantiationService = ie.val;
-	try { mgr.injectServiceCollection(); out.injected = true; } catch (e) { out.injectErr = String(e).slice(0, 150); }
-	try { await mgr.bootstrap(); out.bootstrapped = !!mgr._bootstrapped; } catch (e) { out.bootstrapErr = String(e).slice(0, 150); }
-	if (!mod) mod = mgr._loadedModule;
+	var isvc = resolveSvc('instantiationService') || (ie && ie.val) || null;
+	function isModule(v) { return !!(v && typeof v === 'object' && v.default && v.default.Container); }
+	function findModule() {
+		var keys = Object.keys(mgr);
+		for (var i = 0; i < keys.length; i++) {
+			try { var v = mgr[keys[i]]; if (isModule(v)) return v; } catch (e) {}
+		}
+		return null;
+	}
+	var mod = findModule();
+	out.loaded = !!mod;
+	if (!mod) {
+		try {
+			if (typeof mgr.initialize === 'function') { await mgr.initialize(isvc || undefined); out.initialized = true; }
+		} catch (e) { out.initErr = String(e).slice(0, 150); }
+		mod = findModule();
+	}
+	if (!mod) {
+		try { if (typeof mgr.prepareModule === 'function') mod = await mgr.prepareModule(); } catch (e) { out.prepareErr = String(e).slice(0, 150); }
+		try { if (!mgr._instantiationService && isvc) mgr._instantiationService = isvc; } catch (e) {}
+		try { if (typeof mgr.injectServiceCollection === 'function') mgr.injectServiceCollection(); } catch (e) { out.injectErr = String(e).slice(0, 150); }
+		try { if (typeof mgr.bootstrap === 'function') await mgr.bootstrap(); } catch (e) { out.bootErr = String(e).slice(0, 150); }
+		if (!isModule(mod)) mod = findModule() || mgr._loadedModule || null;
+	}
 	if (!mod || !mod.default || !mod.default.Container) return JSON.stringify({ ok: false, err: 'no-chat-module', out: out });
 	var c = null;
 	try { c = mod.default.Container.getInstance(); } catch (e) { return JSON.stringify({ ok: false, err: 'no-container', out: out }); }
@@ -854,12 +909,12 @@ const RPC_FIND_SERVICE = `(async function(){
 	return JSON.stringify({ ok: true, out: out });
 })()`;
 
-/** 页面侧：只读拉取模型列表（custom 条目按 name|display 输出） */
+/** 页面侧：只读拉取模型列表（custom 条目按 name|display 输出，附带账号级 disable_custom_model） */
 const RPC_LIST = `(async function(){
 	try {
 		var r = await window.__CCB_MODEL_SVC.getModelList();
 		var list = (r && r.model_list) || [];
-		return JSON.stringify({ ok: true, total: list.length,
+		return JSON.stringify({ ok: true, total: list.length, disable_custom_model: !!(r && r.disable_custom_model),
 			custom: list.filter(function (m) { return m.provider === 'custom_openai_compatible'; })
 				.map(function (m) { return (m.name || '') + '|' + (m.display_name || ''); }) });
 	} catch (e) { return JSON.stringify({ ok: false, err: String(e).slice(0, 200) }); }
@@ -882,7 +937,8 @@ const buildRpcPayload = (cfg, modelId) => ({
 const isRpcAddSuccess = (r) => !!r && !r.err && r.code === 0 && (!r.message || r.message === 'success');
 
 /** 等模型列表就绪：服务内部 catch 会把 RPC 失败吞成空列表（凭证/云连接未就绪的
- *  表现），轮询 + reset 重试直到拿到非空列表或超时。 */
+ *  表现），轮询 + reset 重试直到拿到非空列表或超时；账号级策略已明确禁用
+ *  （disable_custom_model）时不必再空等。 */
 async function rpcWaitModelList(cdp, log, timeoutMs = 180000) {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
@@ -894,7 +950,7 @@ async function rpcWaitModelList(cdp, log, timeoutMs = 180000) {
 			await sleep(3000);
 			continue;
 		}
-		if (r.ok && r.total > 0) return r;
+		if (r.ok && (r.total > 0 || r.disable_custom_model)) return r;
 		if (Date.now() >= deadline) {
 			throw new Error(r.ok ? '模型列表超时未就绪（凭证/云连接没准备好）' : `getModelList 失败：${r.err || '未知原因'}`);
 		}
@@ -927,6 +983,11 @@ async function addModelsViaRpc(cdp, cfg, log, opts = {}) {
 	log('已定位客户端内部模型服务，走 RPC 直调（无需界面操作）…');
 
 	const ml = await rpcWaitModelList(cdp, log, opts.listTimeoutMs);
+	if (ml.disable_custom_model) {
+		const err = new Error('当前账号被禁止添加自定义模型（企业策略），请在客户端里确认或联系管理员');
+		err.fatal = true;
+		throw err;
+	}
 	log(`账号模型列表：共 ${ml.total} 个，其中 CCB 条目 ${(ml.custom || []).length} 个`);
 
 	const existing = new Set(
@@ -1029,6 +1090,8 @@ async function addCustomModels({ exePath, exeNames, label, cfg, log, rpcOpts, rp
 					viaRpc: true,
 				};
 			} catch (e) {
+				/* 账号级策略拦截不是「RPC 不可用」：降级 UI 只会白跑几分钟再失败 */
+				if (e.fatal) return { ok: false, error: e.message };
 				log(`RPC 直调不可用（${e.message}），改用界面点击方式…`);
 			}
 		}

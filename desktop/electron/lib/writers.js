@@ -5,8 +5,7 @@ const { spawnSync } = require('child_process');
 const { webcrypto } = require('node:crypto');
 const { parse: parseJsoncDocument, modify: modifyJsonc, applyEdits } = require('jsonc-parser');
 const { getClient, regQueryUserEnv, APPDATA } = require('./clients');
-const { runningAmong } = require('./proc');
-const { findLaunchExe, stopClient } = require('./launcher');
+const { findLaunchExe, stopClient, clientProcessState } = require('./launcher');
 const { addCustomModels } = require('./traeui');
 /* 两个 UI 驱动模块同名导出，按客户端分路导入：WorkBuddy 系走 workbuddyui
  * （cb-newtask:model:<uid> 键、需登录取 uid），ZCode 走 zcodeui
@@ -21,7 +20,7 @@ const {
 	restoreDefaultModel: restoreZCodeModel,
 } = require('./zcodeui');
 const vscdb = require('./vscdb');
-const { ensureQoderWorkBridge, removeQoderWorkBridge } = require('./qoderbridge');
+const { ensureQoderWorkBridge, removeQoderWorkBridge, findQoderWorkRuntimes } = require('./qoderbridge');
 const { ensureQwenWorkBridge, removeQwenWorkBridge } = require('./qwenworkbridge');
 const { writeKimi, rollbackKimi, setSafeStorage: setKimiSafeStorage } = require('./kimiwriter');
 const { writeAutoClaw2, rollbackAutoClaw2, setSafeStorage: setAutoClaw2SafeStorage } = require('./autoclaw2writer');
@@ -29,6 +28,12 @@ const { writeMarvis, rollbackMarvis, setMarvisSafeStorage, setMarvisSessionFacto
 const { writeLobsterAi, rollbackLobsterAi } = require('./lobsteraiwriter');
 const { writeAionClaw, rollbackAionClaw } = require('./aionclawwriter');
 const { writeEasyClaw, rollbackEasyClaw } = require('./easyclawwriter');
+const { writeJimeng, rollbackJimeng } = require('./jimengwriter');
+const { writePerplexity, rollbackPerplexity } = require('./perplexitywriter');
+const { writeKiroCrew, rollbackKiroCrew } = require('./kirocrewwriter');
+const { writeDevin, rollbackDevin } = require('./devinwriter');
+const { writeLoomy, rollbackLoomy } = require('./loomywriter');
+const { writeDsh, rollbackDsh } = require('./dshwriter');
 const { writeTeleAgent, rollbackTeleAgent } = require('./teleagentui');
 const { writeIma, rollbackIma, setImaSafeStorage, setImaUiRunner } = require('./imaui');
 const claudeProxyManager = require('./claudeproxy-manager');
@@ -36,6 +41,22 @@ const claudeProxyManager = require('./claudeproxy-manager');
 const HOME = os.homedir();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* 流程结束（无论成败）必须关掉带调试端口拉起的实例：调试端口开着时本机任何进程都能
+ * 接入并读取客户端内的凭据。进程状态查不出来时不按映像名强杀（可能误杀同名的其它
+ * 程序），把实情写进日志，让用户手动退出。 */
+async function closeDebugInstance(client, log) {
+	await sleep(800);
+	const stop = await stopClient(client);
+	if (stop.unknown) {
+		log(`警告：暂时无法确认 ${client.name} 的进程状态，未能关闭带调试端口的实例，请手动退出 ${client.name} 后再试。`);
+		return;
+	}
+	if (!stop.stopped) {
+		log('警告：客户端未能自动退出，正在强制结束以关闭调试端口…');
+		await stopClient(client);
+	}
+}
 
 /* CCB 托管条目的统一标识：写入各客户端后，靠它识别并清理上一轮写入的内容 */
 const CCB_LABEL = 'CCB';
@@ -277,13 +298,7 @@ async function writeWorkBuddy(cfg, log, client, detected) {
 		r = await selectWorkBuddyModel({ exePath: exe, modelId: model, label: client.name, log, extraUids });
 		if (r.entries && r.entries.length) saveGuiChoice(dirs, GUI_SNAPSHOT_FILES.workbuddy, r.entries, log);
 	} finally {
-		await sleep(800);
-		const stop = await stopClient(client);
-		if (!stop.stopped) {
-			/* 常规关闭失败再补一次强杀：调试端口绝不留存 */
-			log('警告：客户端未能自动退出，正在强制结束以关闭调试端口…');
-			await stopClient(client);
-		}
+		await closeDebugInstance(client, log);
 	}
 
 	if (!r.ok) {
@@ -394,7 +409,7 @@ async function writeCodeBuddy(cfg, log, client) {
 }
 
 /* ---------- Trae 系（UI 自动化写入） ----------
- * Trae / TRAE CN / TraeWork 国际版三端共用 @byted-icube/ai-modules-chat，模型列表键为
+ * Trae / TRAE CN 两端共用 @byted-icube/ai-modules-chat，模型列表键为
  * `AI.agent.model.model_list_map`。逐条取证（详见 clients.js 的 TRAE 说明）：
  *   - 该键由 storeModelListMap() 写入，客户端只把 getModelListMapFromCache() 当缓存读；
  *   - 真实来源是服务端 RPC（ModelService → model-list-service），启动即整表重取覆盖本地；
@@ -418,14 +433,8 @@ async function writeTraeUi(cfg, log, client, detected) {
 	} finally {
 		/* addCustomModels 会带调试端口拉起客户端；调试端口开着时本机任何进程都能接入
 		 * 并读取客户端内的凭据，所以和 WorkBuddy / ZCode 一样，流程结束（无论成败）立刻
-		 * 关掉，用户点「启动 / 重启」再正常打开。稍等片刻是给客户端留落盘时间。
-		 * 关闭失败必须再补一次强杀：调试端口绝不留存。 */
-		await sleep(800);
-		const stop = await stopClient(client);
-		if (!stop.stopped) {
-			log('警告：客户端未能自动退出，正在强制结束以关闭调试端口…');
-			await stopClient(client);
-		}
+		 * 关掉，用户点「启动 / 重启」再正常打开。 */
+		await closeDebugInstance(client, log);
 	}
 }
 
@@ -848,6 +857,23 @@ function qoderMachineId(root) {
 	}
 }
 
+/** .models 下每个 uid 目录的加密 customs 路径（不论文件是否存在）。
+ *  客户端按「当前登录账号的 uid」加载 customs（worker 的 readStoredModels 取
+ *  authManager.getUserInfo().uid），而 .models/default 里记录的 uid 可能是旧账号的
+ *  （本机实测 default 指向旧 uid，登录账号目录下根本没有 customs）——只看一个目录
+ *  会漏掉真正生效的那份，切换账号后撞键同样会停用全部自定义 provider。 */
+function qoderCustomsPaths(root) {
+	const modelsDir = path.join(root, '.models');
+	try {
+		return fs
+			.readdirSync(modelsDir, { withFileTypes: true })
+			.filter((d) => d.isDirectory())
+			.map((d) => path.join(modelsDir, d.name, 'customs'));
+	} catch {
+		return [];
+	}
+}
+
 /** HKDF-SHA256 派生 AES-256-GCM 密钥 */
 async function qoderCacheKey(ikm) {
 	const base = await webcrypto.subtle.importKey('raw', Buffer.from(ikm, 'utf8'), 'HKDF', false, [
@@ -1085,7 +1111,11 @@ async function rollbackQoderCustoms(root, log, options = {}) {
 	const machineId = qoderMachineId(root);
 	if (!uid || !machineId) return 0;
 	const customsPath = path.join(root, '.models', uid, 'customs');
-	if (!fs.existsSync(customsPath)) return 0;
+	if (!fs.existsSync(customsPath)) {
+		/* 新版链路写入时会删掉只含 CCB 条目的 customs，回滚必须把它从首次备份还原回来 */
+		if (options.restoreMissing && restoreBackup(customsPath, log)) return 1;
+		return 0;
+	}
 	if (restoreBackup(customsPath, log)) return 1;
 	try {
 		const plain = await qoderDecrypt(readText(customsPath), machineId);
@@ -1103,6 +1133,43 @@ async function rollbackQoderCustoms(root, log, options = {}) {
 		log(`跳过加密缓存回滚：${e.message}`);
 		return 0;
 	}
+}
+
+/** 只移除我们写入的加密 customs 条目，保留用户其它模型；无法解密或格式异常时原文件不动。
+ *  与 rollbackQoderCustoms 的区别：不还原备份（还原会丢掉用户在 CCB 首次写入之后自建的模型），
+ *  供「继续写入」时清理旧版遗留用。
+ *  覆盖 .models 下全部 uid 目录：客户端只读登录账号那份，但 CCB 无法可靠得知当前登录的是
+ *  哪个账号，任何一个账号的 customs 里留着 ccb/ 模型，都会在切到该账号时让全部自定义
+ *  provider 被判 invalid_configuration 而停用。 */
+async function pruneQoderCustoms(root, log) {
+	const machineId = qoderMachineId(root);
+	if (!machineId) return 0;
+	let changed = 0;
+	for (const customsPath of qoderCustomsPaths(root)) {
+		if (!fs.existsSync(customsPath)) continue;
+		try {
+			const plain = await qoderDecrypt(readText(customsPath), machineId);
+			const arr = plain ? JSON.parse(plain) : null;
+			if (!Array.isArray(arr)) {
+				log(`提示：${customsPath} 无法解密或格式无法识别，保持原样未做清理。`);
+				continue;
+			}
+			const kept = arr.filter((m) => !isOursQoder(m));
+			if (kept.length === arr.length) continue;
+			backupOnce(customsPath, log);
+			if (!kept.length) {
+				fs.rmSync(customsPath);
+				log(`已删除 ${customsPath}（其中只有 CCB 模型）`);
+			} else {
+				writeText(customsPath, await qoderEncrypt(JSON.stringify(kept, null, 2), machineId));
+				log(`已从 ${customsPath} 移除 CCB 模型（与自定义 provider 的模型键冲突）`);
+			}
+			changed++;
+		} catch (e) {
+			log(`提示：清理 ${customsPath} 失败（${e.message}），保持原样。`);
+		}
+	}
+	return changed;
 }
 
 /** 写 settings.json 的 modelConfigs.customModels（明文主路径，Qoder 系桌面端与 IDE 共用）。
@@ -1142,15 +1209,25 @@ function writeQoderSettingsModels(root, cfg, log, options = {}) {
 	const kept = (Array.isArray(mc.customModels) ? mc.customModels : []).filter((m) => !isOursQoder(m));
 	const entries = qoderEntries(cfg);
 	settings.modelConfigs = { ...mc, customModels: [...kept, ...entries.map(toQoderSettings)] };
-	/* 0.5.14+ 双写：顶层 providers.ccb（GUI 模型列表的真实数据源，见 toQoderProviders 注释）。
-	 * 只替换我们名下的 key，用户自建 provider 原样保留。 */
 	const providers =
 		settings.providers && typeof settings.providers === 'object' && !Array.isArray(settings.providers)
 			? settings.providers
 			: {};
-	settings.providers = { ...providers, ccb: options.intlByok ? toQoderIntlProvider(cfg) : toQoderProviders(cfg) };
+	if (options.skipProviders) {
+		/* 旧版链路不读 settings.providers；与加密 customs 的模型键撞键会让全部自定义 provider 停用，
+		 * 因此不写，并清掉历史 CCB 写入留下的 providers.ccb（只动我们自己的 key） */
+		if (Object.hasOwn(providers, 'ccb')) {
+			const rest = Object.fromEntries(Object.entries(providers).filter(([key]) => key !== 'ccb'));
+			if (Object.keys(rest).length) settings.providers = rest;
+			else delete settings.providers;
+		}
+	} else {
+		/* 0.5.14+ 双写：顶层 providers.ccb（GUI 模型列表的真实数据源，见 toQoderProviders 注释）。
+		 * 只替换我们名下的 key，用户自建 provider 原样保留。 */
+		settings.providers = { ...providers, ccb: options.intlByok ? toQoderIntlProvider(cfg) : toQoderProviders(cfg) };
+	}
 	writeText(settingsPath, JSON.stringify(settings, null, 4));
-	log(`已写入 ${settingsPath}（${entries.length} 个 CCB 模型，含 0.5.14+ providers 通道）`);
+	log(`已写入 ${settingsPath}（${entries.length} 个 CCB 模型${options.skipProviders ? '' : '，含 0.5.14+ providers 通道'}）`);
 }
 
 /** 回滚 settings.json：优先还原备份，否则只移除 CCB 条目；返回改动处数 */
@@ -1198,9 +1275,19 @@ function rollbackQoderSettingsModels(root, log, options = {}) {
 
 /** 回滚 .models/default：优先还原备份；无备份且 key 是我们写入的则删除该缓存文件
  *  （它是 qodercli 的默认模型缓存，会自行重建；留着会指向已被移除的 CCB 模型） */
-function rollbackQoderDefaultModel(root, log) {
+function rollbackQoderDefaultModel(root, log, options = {}) {
 	const file = path.join(root, '.models', 'default');
 	if (!fs.existsSync(file)) return 0;
+	if (options.onlyOurs) {
+		/* 新版链路不写默认模型缓存：key 不是我们写的就一律不碰（包括历史遗留的 .bak） */
+		let data;
+		try {
+			data = JSON.parse(readText(file));
+		} catch {
+			return 0;
+		}
+		if (!data || typeof data.key !== 'string' || !data.key.startsWith(QODER_KEY_PREFIX)) return 0;
+	}
 	if (restoreBackup(file, log)) return 1;
 	try {
 		const data = JSON.parse(readText(file));
@@ -1213,10 +1300,15 @@ function rollbackQoderDefaultModel(root, log) {
 	return 0;
 }
 
-function qoderIntlSnapshots(root) {
-	const files = [path.join(root, 'settings.json'), path.join(root, '.models', 'default')];
-	const uid = qoderUid(root);
-	if (uid && qoderMachineId(root)) files.push(path.join(root, '.models', uid, 'customs'));
+function qoderIntlSnapshots(root, includeDefault = true, allCustoms = false) {
+	const files = [path.join(root, 'settings.json')];
+	if (includeDefault) files.push(path.join(root, '.models', 'default'));
+	if (allCustoms) {
+		files.push(...qoderCustomsPaths(root));
+	} else {
+		const uid = qoderUid(root);
+		if (uid && qoderMachineId(root)) files.push(path.join(root, '.models', uid, 'customs'));
+	}
 	return files.map((file) => ({
 		file,
 		existed: fs.existsSync(file),
@@ -1237,42 +1329,91 @@ function restoreQoderIntlSnapshots(snapshots) {
 	return errors;
 }
 
-async function verifyQoderIntl(root, cfg) {
+async function verifyQoderIntl(root, cfg, options = {}) {
 	const settings = JSON.parse(readText(path.join(root, 'settings.json')));
-	const provider = settings && settings.providers && settings.providers.ccb;
-	if (JSON.stringify(provider) !== JSON.stringify(toQoderIntlProvider(cfg))) {
-		throw new Error('Qoder providers.ccb 写入后校验失败');
-	}
 	const expected = cfg.models.map((model) => QODER_KEY_PREFIX + model);
 	const customModels = settings.modelConfigs && settings.modelConfigs.customModels;
 	const actual = Array.isArray(customModels) ? customModels.filter(isOursQoder).map((model) => model.key) : [];
 	if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Qoder 旧版模型通道写入后校验失败');
+
+	const uid = qoderUid(root);
+	const machineId = qoderMachineId(root);
+	const customsFile = uid && machineId ? path.join(root, '.models', uid, 'customs') : null;
+	const readCustoms = async () => {
+		if (!customsFile || !fs.existsSync(customsFile)) return null;
+		const plain = await qoderDecrypt(readText(customsFile), machineId);
+		if (!plain) return null;
+		try {
+			return JSON.parse(plain);
+		} catch {
+			return null;
+		}
+	};
+
+	if (options.providerChannel) {
+		const provider = settings && settings.providers && settings.providers.ccb;
+		if (JSON.stringify(provider) !== JSON.stringify(toQoderIntlProvider(cfg))) {
+			throw new Error('Qoder providers.ccb 写入后校验失败');
+		}
+		const customs = await readCustoms();
+		if (Array.isArray(customs)) {
+			if (customs.some(isOursQoder)) throw new Error('Qoder 加密缓存仍残留 CCB 模型（与自定义 provider 撞键）');
+		} else if (customsFile && fs.existsSync(customsFile) && options.log) {
+			options.log(`警告：${customsFile} 无法解密或格式无法识别，未能确认其中是否残留 CCB 模型；若模型选择器里看不到 CCB 分组，请回滚后手动删除该文件。`);
+		}
+		return;
+	}
+
+	/* 旧版链路：providers.ccb 必须不存在（撞键会停用全部自定义 provider） */
+	if (settings && settings.providers && Object.hasOwn(settings.providers, 'ccb')) {
+		throw new Error('Qoder 旧版链路残留 providers.ccb');
+	}
 	const selected = JSON.parse(readText(path.join(root, '.models', 'default')));
 	if (!selected || selected.key !== QODER_KEY_PREFIX + pickDefaultModel(cfg)) {
 		throw new Error('Qoder 默认模型写入后校验失败');
 	}
-	const uid = qoderUid(root);
-	const machineId = qoderMachineId(root);
-	const customsFile = uid && machineId ? path.join(root, '.models', uid, 'customs') : null;
-	if (customsFile && fs.existsSync(customsFile)) {
-		const plain = await qoderDecrypt(readText(customsFile), machineId);
-		const customs = plain ? JSON.parse(plain) : null;
-		const keys = Array.isArray(customs) ? customs.filter(isOursQoder).map((model) => model.key) : [];
+	const customs = await readCustoms();
+	if (Array.isArray(customs)) {
+		const keys = customs.filter(isOursQoder).map((model) => model.key);
 		if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error('Qoder 加密缓存写入后校验失败');
 	}
 }
 
-async function writeQoderIntl(cfg, log, client) {
+/** 新版 Qoder IDE（国际版）判定：按客户端实际加载的 worker runtime 内容识别自定义 provider 通道
+ *  （activateCustomProvidersFromSettings + customProviderRegistry），不写死版本号；定位不到 runtime
+ *  或读取失败时一律按旧链路处理（两条通道只能写一条，撞键会停用全部自定义 provider）。 */
+function qoderIntlProviderChannel(client, log, detected) {
+	if (!detected || !detected.details) return false;
+	try {
+		const [runtime] = findQoderWorkRuntimes(client, log, detected);
+		if (!runtime) return false;
+		const text = fs.readFileSync(runtime, 'utf8');
+		return text.includes('activateCustomProvidersFromSettings') && text.includes('customProviderRegistry');
+	} catch {
+		return false;
+	}
+}
+
+async function writeQoderIntl(cfg, log, client, detected) {
 	const root = qoderRoot(client);
 	if (!fs.existsSync(root)) {
 		return { ok: false, error: `未找到 ${root} 目录，请先安装并启动一次 ${client.name}` };
 	}
+	const providerChannel = qoderIntlProviderChannel(client, log, detected);
 	const snapshots = qoderIntlSnapshots(root);
 	try {
-		writeQoderSettingsModels(root, cfg, log, { strict: true, intlByok: true });
-		await writeQoderCustoms(root, cfg, log, 'custom', { strict: true });
-		writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'app', client.name, true);
-		await verifyQoderIntl(root, cfg);
+		if (providerChannel) {
+			/* 新版：settings.providers.ccb（客户端直连中转，无 BYOK 权益门禁）；
+			 * 清掉旧版写入的加密 customs —— 同名模型键会让全部自定义 provider 停用 */
+			writeQoderSettingsModels(root, cfg, log, { strict: true, intlByok: true });
+			await pruneQoderCustoms(root, log);
+		} else {
+			/* 旧版：加密 customs（原生 BYOK）+ 默认模型缓存，不写 providers */
+			writeQoderSettingsModels(root, cfg, log, { strict: true, skipProviders: true });
+			await writeQoderCustoms(root, cfg, log, 'custom', { strict: true });
+			writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'app', client.name, true);
+		}
+		await verifyQoderIntl(root, cfg, { providerChannel, log });
 	} catch (error) {
 		const rollbackErrors = restoreQoderIntlSnapshots(snapshots);
 		return {
@@ -1280,12 +1421,17 @@ async function writeQoderIntl(cfg, log, client) {
 			error: `${error.message}；${rollbackErrors.length ? `自动恢复失败：${rollbackErrors.join('；')}` : '本次改动已恢复原文件'}`,
 		};
 	}
-	log(`完成。Qoder 国际版 0.6.2 原生 BYOK 已写入并通过读回校验；重启 ${client.name} 后默认使用 CCB ${pickDefaultModel(cfg)}。`);
+	if (providerChannel) {
+		log('已按新版 Qoder IDE 写入自定义 provider（settings.providers.ccb）：聊天由客户端直连中转，无需 BYOK 权益。');
+		log(`完成。请重启 ${client.name}，在模型选择器的 CCB 分组下选择模型即可聊天（自定义模型不能设为默认模型）。`);
+	} else {
+		log(`完成。Qoder 国际版旧版 BYOK（加密 customs）已写入并通过读回校验；重启 ${client.name} 后默认使用 CCB ${pickDefaultModel(cfg)}。`);
+	}
 	return { ok: true };
 }
 
-async function writeQoder(cfg, log, client) {
-	if (client && client.id === 'qoder-intl') return writeQoderIntl(cfg, log, client);
+async function writeQoder(cfg, log, client, detected) {
+	if (client && client.id === 'qoder-intl') return writeQoderIntl(cfg, log, client, detected);
 	const root = qoderRoot(client);
 	if (!fs.existsSync(root)) {
 		return { ok: false, error: `未找到 ${root} 目录，请先安装并启动一次 ${client.name}` };
@@ -1674,11 +1820,13 @@ async function rollbackQoder(log, client) {
 	/* settings.json：优先恢复备份，否则移除 CCB 条目 */
 	changed += rollbackQoderSettingsModels(root, log, { removeEmpty: intl });
 
-	/* 加密 customs：优先恢复备份，否则移除 CCB 条目后重新加密 */
-	changed += await rollbackQoderCustoms(root, log, { removeEmpty: intl });
+	/* 加密 customs：优先恢复备份，否则移除 CCB 条目后重新加密；
+	 * 新版链路写入时可能已删掉整个文件，此时要从首次备份还原 */
+	changed += await rollbackQoderCustoms(root, log, { removeEmpty: intl, restoreMissing: intl });
 
-	/* 默认模型：优先从备份恢复，无备份则清掉我们写入的缓存 */
-	changed += rollbackQoderDefaultModel(root, log);
+	/* 默认模型：优先从备份恢复，无备份则清掉我们写入的缓存；
+	 * 新版链路不写它，只有 key 确实是我们写的才动 */
+	changed += rollbackQoderDefaultModel(root, log, { onlyOurs: intl });
 
 	/* Qoder CN IDE 1.30+：移除 vscdb 里的 CCB 模型与 secret */
 	if (client && client.id === 'qoder-cn') {
@@ -1706,13 +1854,48 @@ async function rollbackQoder(log, client) {
  *      byok_config_management_v1 能力（本机 qoderclicn 1.1.42 的能力清单里没有该能力，
  *      也没有 list_byok_configs / create_byok_config 命令）→ 迁移直接放弃。
  *      因此写库既不会被读取，也不会让模型出现在客户端里，故本写入器不写库。
- * 2026-10-01 补充：桌面版聊天走 @qoder-ai/qoder-cn-agent-sdk 的 Node worker（与 QoderWork
- *   同源），通过 qoderbridge.js 运行时补丁实现 CCB BYOK 直连：
+ * 2026-10-01 补充（旧版链路）：桌面版聊天走 @qoder-ai/qoder-cn-agent-sdk 的 Node worker（与
+ *   QoderWork 同源），通过 qoderbridge.js 运行时补丁实现 CCB BYOK 直连：
  *   - provider='custom' 让 worker 的 Zxn 透传条目 url 到 CCB 中转；
  *   - reconcile 补丁让 worker 优先读 .models/default 作为默认模型（原逻辑目录默认优先）；
  *   - openCall guard 拦截 sk-ccb- 请求短路到中转，跳过服务端权益门禁。
- *   因此 CCB 模型现在可成为默认模型，.models/default 生效，无需手动选择。
+ *   因此旧版里 CCB 模型可成为默认模型，.models/default 生效，无需手动选择。
+ * 2026-12-12 补充（0.6.9 起的新版链路，逆向 worker runtime + electronMain.js + 实机日志）：
+ *   - 真正生效的只有 settings.json 顶层 providers.ccb：worker 的 customProviderRegistry 把它
+ *     注册成自定义 provider，聊天由客户端直连 baseUrl 的 /chat/completions（Bearer sk-ccb-*，
+ *     body 的 model 已剥掉 providerId 前缀），不经网关，也不需要 CCB 的 runtime 桥；main 侧投影成
+ *     configurationKind:"custom-endpoint"、status:"ready"、selectionKey "byok:ccb/<model>"，
+ *     模型选择器里以「CCB」分组出现。实机：custom_provider_count:1、byokModelCount:53。
+ *   - modelConfigs.customModels 在 0.6.9 只存在于 settings schema，没有任何读取方（惰性字段），
+ *     继续写是为了与共用 ~/.qoder-cn 的 Qoder CN IDE 保持一致。
+ *   - 加密 customs 必须清掉：worker 把 customs 条目的 source 固定成 "qoder"，而自定义 provider 的
+ *     模型键是 <providerId>/<modelId> = ccb/<model>，两者撞键时 worker 判 invalid_configuration
+ *     并清空全部自定义 provider（CCB 模型整体从选择器消失）。customs 按「登录账号 uid」加载
+ *     （worker 的 readStoredModels 取 authManager.getUserInfo().uid），与 .models/default 记录的
+ *     uid 未必一致，因此清理与回滚都覆盖 .models 下全部 uid 目录。
+ *   - .models/default 在 0.6.9 已无读写方（defaultModelCache 相关代码整段移除），且自定义模型
+ *     不能成为默认模型，写它只会误导用户。
+ *   - 旧版链路留下的 worker runtime 桥接补丁在新版链路用不到（自定义 provider 请求走
+ *     customProviderRequest 直连，不经 remoteChat 的 streamFrames），写入成功后顺手还原。
+ * 2026-12-14：Qoder 独立桌面 App 国际版（qoder-app-intl，~/.qoder）加载的是同一份 worker
+ * runtime bundle（只差字符串混淆密钥），因此共用本写入器；文案一律取 client.name。
  */
+
+/** 新版 Qoder CN（自定义 provider 客户端直连）判定：按客户端实际加载的 worker runtime 内容识别
+ *  （customProviderConfig = 直连客户端配置对象），不写死版本号；定位不到 runtime 或读取失败时
+ *  一律按旧链路处理。 */
+function qoderAppCnProviderChannel(client, log, detected) {
+	if (!detected || !detected.details) return false;
+	try {
+		const [runtime] = findQoderWorkRuntimes(client, log, detected);
+		if (!runtime) return false;
+		const source = fs.readFileSync(runtime, 'utf8');
+		return source.includes('customProviderConfigFromRuntime') && source.includes('customProviderRegistry');
+	} catch {
+		return false;
+	}
+}
+
 async function writeQoderAppCn(cfg, log, client, detected) {
 	const root = qoderRoot(client);
 	const settingsPath = path.join(root, 'settings.json');
@@ -1724,20 +1907,60 @@ async function writeQoderAppCn(cfg, log, client, detected) {
 		};
 	}
 
-	/* 1) settings.json 的 modelConfigs.customModels（官方字段，重启后生效） */
-	writeQoderSettingsModels(root, cfg, log);
+	if (qoderAppCnProviderChannel(client, log, detected)) {
+		const snapshots = qoderIntlSnapshots(root, false, true);
+		try {
+			writeQoderSettingsModels(root, cfg, log, { strict: true });
+			const saved = JSON.parse(readText(settingsPath));
+			const expectedKeys = cfg.models.map((model) => QODER_KEY_PREFIX + model);
+			const writtenKeys = Array.isArray(saved.modelConfigs?.customModels)
+				? saved.modelConfigs.customModels.filter(isOursQoder).map((model) => model.key)
+				: [];
+			if (JSON.stringify(saved.providers?.ccb) !== JSON.stringify(toQoderProviders(cfg))
+				|| JSON.stringify(writtenKeys) !== JSON.stringify(expectedKeys)) {
+				throw new Error(`${client.name} 原生供应商配置读回校验失败`);
+			}
+			await pruneQoderCustoms(root, log);
+			/* 逐个 uid 目录复核：任何一个 customs 仍含 ccb/ 模型（或无法解密、无法确认），
+			 * 客户端切到该账号时就会把全部自定义 provider 判 invalid_configuration 并停用，
+			 * 因此宁可整单停止并恢复原状，也不留「配置成功却看不到 CCB 模型」的隐患。 */
+			const machineId = qoderMachineId(root);
+			for (const customsFile of qoderCustomsPaths(root)) {
+				if (!fs.existsSync(customsFile)) continue;
+				const plain = machineId ? await qoderDecrypt(readText(customsFile), machineId) : null;
+				let customs;
+				try { customs = plain ? JSON.parse(plain) : null; } catch { customs = null; }
+				if (!Array.isArray(customs) || customs.some(isOursQoder)) {
+					throw new Error(`旧版 ${client.name} 加密模型缓存无法安全清理或仍含 CCB 模型（${customsFile}）；为避免新供应商被停用，本次配置已停止`);
+				}
+			}
+		} catch (error) {
+			const failures = restoreQoderIntlSnapshots(snapshots);
+			return { ok: false, error: `${error.message}；${failures.length ? `恢复失败：${failures.join('；')}` : '已恢复写入前的配置'}` };
+		}
+		/* 旧版链路留下的 worker runtime 桥接补丁在新版链路里用不到（自定义 provider 由客户端
+		 * 直连中转，不经网关），留着只会拦截走网关的 sk-ccb- 请求；顺手还原，失败只记日志。 */
+		try {
+			if (removeQoderWorkBridge(client, log, detected)) log('已还原旧版链路留下的 worker runtime 桥接补丁。');
+		} catch (e) {
+			log(`提示：旧版 worker runtime 桥接补丁未能还原（${e.message}），不影响新版链路。`);
+		}
+		log(`已按 ${client.name} 新版原生供应商通道写入 providers.ccb，并校验模型清单；没有修改客户端程序或服务端权限状态。`);
+		const warning = `${client.name} 的 BYOK 可用性由账号服务端权限控制。重启后请在聊天模型选择器的 CCB 分组选择模型；若客户端显示「当前版本暂不支持自定义模型」，请联系 Qoder 支持或组织管理员开通 BYOK。`;
+		log(warning);
+		return { ok: true, warning };
+	}
 
-	/* 2) 加密 customs（运行时注入，provider='custom' 让 worker 透传 url 到 CCB 中转；
-	 *    与 QoderWork 同一套 worker 内核，'ccb' 会被 Zxn 丢 url） */
+	writeQoderSettingsModels(root, cfg, log);
+	/* 旧版链路：加密 customs（provider='custom' 让 worker 透传 url 到中转） */
 	await writeQoderCustoms(root, cfg, log, 'custom');
 
-	/* 3) 默认模型：写 .models/default，worker reconcile 补丁启动时优先读此值，
-	 *    否则 BYOK 模型永远解析回平台目录默认（与 QoderWork 同理） */
+	/* 默认模型：写 .models/default，worker reconcile 补丁启动时优先读此值，
+	 * 否则 BYOK 模型永远解析回平台目录默认（与 QoderWork 同理） */
 	writeQoderDefaultModel(root, pickDefaultModel(cfg), log, 'assistant', client.name);
 
-	/* 4) worker runtime 桥接补丁（关键链路）：Qoder CN 桌面版聊天走 @qoder-ai/qoder-cn-agent-sdk
-	 *    的 Node worker（原生 gRPC → 网关），服务端按权益开关拒绝自定义模型。不打补丁配置必然
-	 *    不可用，因此桥失败如实报整体失败。 */
+	/* worker runtime 桥接补丁（关键链路）：旧版聊天走 Node worker（原生 gRPC → 网关），服务端按
+	 * 权益开关拒绝自定义模型。不打补丁配置必然不可用，因此桥失败如实报整体失败。 */
 	try {
 		ensureQoderWorkBridge(client, log, detected);
 	} catch (e) {
@@ -1748,6 +1971,39 @@ async function writeQoderAppCn(cfg, log, client, detected) {
 	return { ok: true };
 }
 
+/** 回滚 .models 下全部 uid 目录的加密 customs（新版链路的清理跨 uid，回滚必须同样覆盖）：
+ *  文件已被清掉时从备份还原；文件还在时优先还原备份，无备份则只移除 CCB 条目
+ *  （与 rollbackQoderCustoms 一致：留下空数组文件，不删除——旧版链路写入前该文件本就不存在）。 */
+async function rollbackQoderAppCnCustoms(root, log) {
+	const machineId = qoderMachineId(root);
+	let changed = 0;
+	for (const customsPath of qoderCustomsPaths(root)) {
+		if (!fs.existsSync(customsPath)) {
+			if (restoreBackup(customsPath, log)) changed++;
+			continue;
+		}
+		if (restoreBackup(customsPath, log)) {
+			changed++;
+			continue;
+		}
+		if (!machineId) continue;
+		try {
+			const plain = await qoderDecrypt(readText(customsPath), machineId);
+			const arr = plain ? JSON.parse(plain) : null;
+			/* 无法解密或格式异常时原文件不动（写空数组会把用户的缓存直接抹掉） */
+			if (!Array.isArray(arr)) continue;
+			const kept = arr.filter((m) => !isOursQoder(m));
+			if (kept.length === arr.length) continue;
+			writeText(customsPath, await qoderEncrypt(JSON.stringify(kept, null, 2), machineId));
+			log(`已从 ${customsPath} 移除 CCB 模型`);
+			changed++;
+		} catch (e) {
+			log(`跳过加密缓存回滚：${e.message}`);
+		}
+	}
+	return changed;
+}
+
 async function rollbackQoderAppCn(log, client, detected) {
 	const root = qoderRoot(client);
 	let changed = 0;
@@ -1755,8 +2011,8 @@ async function rollbackQoderAppCn(log, client, detected) {
 	/* settings.json：优先恢复备份，否则移除 CCB 条目 */
 	changed += rollbackQoderSettingsModels(root, log);
 
-	/* 加密 customs：优先恢复备份，否则移除 CCB 条目后重新加密 */
-	changed += await rollbackQoderCustoms(root, log);
+	/* 加密 customs：逐个 uid 目录还原（新版链路会清掉只含 CCB 条目的文件，必须从备份还原回来） */
+	changed += await rollbackQoderAppCnCustoms(root, log);
 
 	/* 默认模型：优先从备份恢复，无备份则清掉我们写入的缓存 */
 	changed += rollbackQoderDefaultModel(root, log);
@@ -1764,7 +2020,7 @@ async function rollbackQoderAppCn(log, client, detected) {
 	/* runtime 桥：还原 worker runtime 补丁（失败只记日志，不让回滚整体失败） */
 	if (removeQoderWorkBridge(client, log, detected)) changed++;
 
-	log(changed ? '回滚完成。请重启 Qoder CN。' : '没有找到需要回滚的内容。');
+	log(changed ? `回滚完成。请重启 ${client.name}。` : '没有找到需要回滚的内容。');
 	return { ok: true };
 }
 
@@ -1968,7 +2224,11 @@ async function writeQwenWork(cfg, log, client, detected) {
 		ensureQwenWorkBridge(client, log, detected);
 	} catch (e) {
 		await rollbackQwenWork(log, client, detected);
-		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；请将千问办公升级到最新版后重试；本次配置已回滚` };
+		/* 锚点对不上说明客户端比 CCB 新（用户已是最新版），再让用户升级客户端没用 */
+		const hint = /版本不兼容/.test(e.message)
+			? '当前 CCB 还不支持这个版本的千问办公，请升级 CCB 后重试'
+			: '请将千问办公升级到最新版后重试';
+		return { ok: false, error: `千问办公主进程桥接失败：${e.message}；${hint}；本次配置已回滚` };
 	}
 	log(`完成。启动 ${client.name} 后即可在模型列表中选择 CCB 模型。`);
 	return { ok: true };
@@ -2125,16 +2385,141 @@ async function rollbackAutoClaw(log, client) {
 }
 
 /* ---------- ZCode（~/.zcode） ----------
- * 两处写入：
+ * 新版（4.2.0+）把个人供应商写在 ~/.zcode/v2/provider_config.json：客户端按严格 schema
+ * 校验，解析或校验失败时「保留磁盘状态并以内存空配置降级」，随后可能用空配置覆盖磁盘，
+ * 所以只做就地增量改写，结构不符就整单拒绝写入，绝不重建文件。
+ * 旧版只认两处：
  *   1) ~/.zcode/v2/config.json 的 provider.<key> —— 自定义供应商注册表。
  *      source:"custom" 且 key 不带 builtin: 前缀即被识别为「自定义供应商」；
  *      kind: "openai-compatible" → 客户端自动拼 /chat/completions；
  *      apiKey 明文放在 options.apiKey。
  *   2) ~/.zcode/cli/config.json 的 model = "<providerId>/<modelId>" —— 桌面端判定
  *      「当前模型」的权威来源（逆向自 tZe()：读 config.model 与 provider.<id>.options.baseURL）。
- * ZCode 启动/迁移时会整文件重写 v2/config.json，故必须先完全退出再写。
+ * provider_config.json 不存在时新版会从这两个文件导入，故旧链路原样保留。
+ * 新版界面的「当前模型」按工作区存在客户端内部状态里，renderer 的 zcode-last-agent-config:*
+ * 键已不存在（见 zcodeui.js），因此新版不再拉调试端口改界面。
  */
 const ZCODE_PROVIDER_KEY = 'ccb';
+const ZCODE_PERSONAL_CONFIG = 'provider_config.json';
+const ZCODE_API_TYPE = 'openai-chat-completions';
+
+function zcodeIsObject(value) {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function zcodePersonalConfigFile(root) {
+	return path.join(root, 'v2', ZCODE_PERSONAL_CONFIG);
+}
+
+/** 新版个人供应商规则：键集合与客户端严格 schema（providerId/providerName/enabled/config，
+ *  config 内 group/access/api/personalModelIds/modelOrder）逐项对齐，多写一个键就会被判非法 */
+function zcodePersonalRule(cfg) {
+	const models = [...cfg.models];
+	return {
+		providerId: ZCODE_PROVIDER_KEY,
+		providerName: CCB_LABEL,
+		enabled: true,
+		config: {
+			group: 'standard-personal',
+			access: { type: 'api-key', apiKey: cfg.apiKey },
+			api: { type: ZCODE_API_TYPE, baseUrl: cfg.apiBase.replace(/\/+$/, '') },
+			personalModelIds: models,
+			modelOrder: [...models],
+		},
+	};
+}
+
+/** 读新版个人供应商配置；结构与客户端严格 schema 不符就抛错，由调用方整单拒绝写入 */
+function readZCodePersonalConfig(file) {
+	let data;
+	try {
+		data = JSON.parse(readText(file));
+	} catch {
+		throw new Error(`${file} 解析失败，为避免覆盖你的其它供应商已停止写入`);
+	}
+	if (!zcodeIsObject(data) || data.schemaVersion !== 1) {
+		throw new Error(`${file} 不是新版 ZCode 的配置格式（schemaVersion 须为 1），已停止写入`);
+	}
+	const config = data.config;
+	if (!zcodeIsObject(config)) throw new Error(`${file} 缺少 config 对象，已停止写入`);
+	const rules = config.providerConfigRules;
+	if (!zcodeIsObject(rules) || Object.keys(rules).some((k) => k !== 'providerRules') || !Array.isArray(rules.providerRules)) {
+		throw new Error(`${file} 的 providerConfigRules 结构与新版格式不符，已停止写入`);
+	}
+	const ids = new Set();
+	for (const rule of rules.providerRules) {
+		if (!zcodeIsObject(rule) || typeof rule.providerId !== 'string' || !rule.providerId) {
+			throw new Error(`${file} 的 providerRules 含无法识别的条目，已停止写入`);
+		}
+		if (ids.has(rule.providerId)) {
+			throw new Error(`${file} 的 providerRules 含重复的 providerId ${rule.providerId}，已停止写入`);
+		}
+		ids.add(rule.providerId);
+	}
+	const modelRules = config.modelConfigRules;
+	if (!zcodeIsObject(modelRules) || !Array.isArray(modelRules.providerModelRules) || !Array.isArray(modelRules.manualProviderModelRules)) {
+		throw new Error(`${file} 的 modelConfigRules 结构与新版格式不符，已停止写入`);
+	}
+	return data;
+}
+
+async function writeZCodePersonal(file, cfg, log) {
+	const models = Array.isArray(cfg.models) ? cfg.models : [];
+	if (!models.length || models.some((m) => typeof m !== 'string' || !m.trim())) {
+		return { ok: false, error: '本次没有可写入的模型清单，已停止写入' };
+	}
+	if (typeof cfg.apiKey !== 'string' || !cfg.apiKey || typeof cfg.apiBase !== 'string' || !cfg.apiBase) {
+		return { ok: false, error: '缺少服务地址或 API 密钥，已停止写入' };
+	}
+	let data;
+	try {
+		data = readZCodePersonalConfig(file);
+	} catch (e) {
+		return { ok: false, error: e.message };
+	}
+	const rule = zcodePersonalRule(cfg);
+	backupOnce(file, log);
+	data.config.providerConfigRules.providerRules = [
+		...data.config.providerConfigRules.providerRules.filter((r) => r.providerId !== ZCODE_PROVIDER_KEY),
+		rule,
+	];
+	writeText(file, JSON.stringify(data, null, 2));
+	try {
+		const after = readZCodePersonalConfig(file);
+		const written = after.config.providerConfigRules.providerRules.find((r) => r.providerId === ZCODE_PROVIDER_KEY);
+		if (JSON.stringify(written) !== JSON.stringify(rule)) throw new Error('写入结果与预期不一致');
+	} catch (e) {
+		restoreBackup(file, log);
+		return { ok: false, error: `写入 ${path.basename(file)} 后校验失败，已恢复原文件：${e.message}` };
+	}
+	log(`已写入 ${file}（个人供应商 ${ZCODE_PROVIDER_KEY}，${models.length} 个模型）`);
+	log('完成。新版 ZCode 的当前模型按工作区存在客户端内，请在模型选择器的 CCB 分组下选择模型。');
+	return { ok: true };
+}
+
+/** 精确回滚：只摘掉 CCB 规则与它的模型覆盖，其余内容原样保留。不用 .bak 覆盖——这个文件
+ *  由客户端自己频繁重写，还原旧快照会连带丢掉用户之后新增的供应商与设置。 */
+function rollbackZCodePersonal(file, log) {
+	let data;
+	try {
+		data = readZCodePersonalConfig(file);
+	} catch (e) {
+		log(`${e.message}（如需还原请手动处理该文件）`);
+		return false;
+	}
+	const rules = data.config.providerConfigRules.providerRules;
+	const modelRules = data.config.modelConfigRules;
+	const ours = (r) => zcodeIsObject(r) && r.providerId === ZCODE_PROVIDER_KEY;
+	if (!rules.some(ours) && !modelRules.providerModelRules.some(ours) && !modelRules.manualProviderModelRules.some(ours)) {
+		return false;
+	}
+	data.config.providerConfigRules.providerRules = rules.filter((r) => !ours(r));
+	modelRules.providerModelRules = modelRules.providerModelRules.filter((r) => !ours(r));
+	modelRules.manualProviderModelRules = modelRules.manualProviderModelRules.filter((r) => !ours(r));
+	writeText(file, JSON.stringify(data, null, 2));
+	log(`已从 ${file} 移除 CCB 供应商及其模型覆盖`);
+	return true;
+}
 
 function zcodeProviderEntry(cfg) {
 	return {
@@ -2164,6 +2549,8 @@ function readJsonObject(file, log) {
 
 async function writeZCode(cfg, log, client, detected) {
 	const root = path.join(HOME, (client && client.homeDir) || '.zcode');
+	const personal = zcodePersonalConfigFile(root);
+	if (fs.existsSync(personal)) return writeZCodePersonal(personal, cfg, log);
 	const v2 = path.join(root, 'v2', 'config.json');
 	if (!fs.existsSync(v2)) {
 		return { ok: false, error: '未找到 ~/.zcode/v2/config.json，请先启动一次 ZCode 再重试' };
@@ -2214,12 +2601,7 @@ async function writeZCode(cfg, log, client, detected) {
 		r = await selectZCodeModel({ exePath: exe, providerId: ZCODE_PROVIDER_KEY, modelId: model, label: client.name, log });
 		if (r.entries && r.entries.length) saveGuiChoice([root], 'ccb-zcode-gui.json', r.entries, log);
 	} finally {
-		await sleep(800);
-		const stop = await stopClient(client);
-		if (!stop.stopped) {
-			log('警告：客户端未能自动退出，正在强制结束以关闭调试端口…');
-			await stopClient(client);
-		}
+		await closeDebugInstance(client, log);
 	}
 
 	if (!r.ok) {
@@ -2231,12 +2613,13 @@ async function writeZCode(cfg, log, client, detected) {
 	return { ok: true };
 }
 
-async function rollbackZCode(log, client, detected) {
-	const root = path.join(HOME, (client && client.homeDir) || '.zcode');
+/** 旧版两个文件的清理：useBackup 为真时优先还原 .bak（既有语义）；新版链路不写这两个文件，
+ *  只做精确清理，避免用旧快照覆盖用户后来的改动 */
+function rollbackZCodeLegacyFiles(root, log, useBackup) {
 	let changed = 0;
 	const v2 = path.join(root, 'v2', 'config.json');
 	if (fs.existsSync(v2)) {
-		if (restoreBackup(v2, log)) {
+		if (useBackup && restoreBackup(v2, log)) {
 			changed++;
 		} else {
 			const data = readJsonObject(v2);
@@ -2250,7 +2633,7 @@ async function rollbackZCode(log, client, detected) {
 	}
 	const cliFile = path.join(root, 'cli', 'config.json');
 	if (fs.existsSync(cliFile)) {
-		if (restoreBackup(cliFile, log)) {
+		if (useBackup && restoreBackup(cliFile, log)) {
 			changed++;
 		} else {
 			const cliCfg = readJsonObject(cliFile);
@@ -2274,32 +2657,44 @@ async function rollbackZCode(log, client, detected) {
 			}
 		}
 	}
+	return changed;
+}
 
-	/* 界面当前模型存在客户端自己的 localStorage 里，不还原的话回滚后界面还指着
-	 * 已被移除的 CCB 供应商。快照在写入时留下（见 saveGuiChoice），照它还原。 */
-	const { entries, files } = loadGuiChoice([root], GUI_SNAPSHOT_FILES.zcode, log);
-	if (entries.length) {
-		const exe = findLaunchExe(client, detected);
-		if (!exe) {
-			log('未找到程序位置，界面当前模型未还原。请点「详情」手动选择路径后重新回滚。');
-		} else {
-			/* restore 同样以调试端口拉起客户端，异常时也必须保证关掉（try/finally） */
-			let r;
-			try {
-				r = await restoreZCodeModel({ exePath: exe, entries, label: client.name, log });
-			} finally {
-				await sleep(800);
-				const stop = await stopClient(client);
-				if (!stop.stopped) await stopClient(client);
-			}
-			if (r.ok) {
-				changed++;
-				for (const f of files) {
-					try { fs.rmSync(f); } catch {}
-				}
+async function rollbackZCode(log, client, detected) {
+	const root = path.join(HOME, (client && client.homeDir) || '.zcode');
+	const personal = zcodePersonalConfigFile(root);
+	const isNew = fs.existsSync(personal);
+	let changed = 0;
+	if (isNew && rollbackZCodePersonal(personal, log)) changed++;
+	changed += rollbackZCodeLegacyFiles(root, log, !isNew);
+
+	if (isNew) {
+		log('新版 ZCode 的当前模型按工作区存在客户端内，没有可自动还原的界面键；如界面仍选中 CCB 模型，请在模型选择器里改回。');
+	} else {
+		/* 界面当前模型存在客户端自己的 localStorage 里，不还原的话回滚后界面还指着
+		 * 已被移除的 CCB 供应商。快照在写入时留下（见 saveGuiChoice），照它还原。 */
+		const { entries, files } = loadGuiChoice([root], GUI_SNAPSHOT_FILES.zcode, log);
+		if (entries.length) {
+			const exe = findLaunchExe(client, detected);
+			if (!exe) {
+				log('未找到程序位置，界面当前模型未还原。请点「详情」手动选择路径后重新回滚。');
 			} else {
-				/* 快照留着，用户修好问题后再点一次回滚还能还原 */
-				log(r.error);
+				/* restore 同样以调试端口拉起客户端，异常时也必须保证关掉（try/finally） */
+				let r;
+				try {
+					r = await restoreZCodeModel({ exePath: exe, entries, label: client.name, log });
+				} finally {
+					await closeDebugInstance(client, log);
+				}
+				if (r.ok) {
+					changed++;
+					for (const f of files) {
+						try { fs.rmSync(f); } catch {}
+					}
+				} else {
+					/* 快照留着，用户修好问题后再点一次回滚还能还原 */
+					log(r.error);
+				}
 			}
 		}
 	}
@@ -2837,6 +3232,74 @@ async function rollbackCodex(log, client) {
 	return { ok: true };
 }
 
+/* ---------- KiroCrew（走它自带的 codex harness） ---------- */
+/* 参数记录单独一份：不与 Codex 桌面版的 ~/.ccb/codex-apply.json 共用，否则两边交替配置后，
+ * 回滚会按另一方留下的记录去摘 model 行 / 判断模型目录该不该删。 */
+const KIROCREW_CODEX_APPLY_FILE = () => path.join(HOME, '.ccb', 'kirocrew-codex-apply.json');
+
+/** KiroCrew 不自带 Codex，供应商 / 密钥 / 模型目录一律写进 Codex 自己的配置，
+ *  所以这里给 Codex 写入器传一个只带路径的假客户端，不依赖 Codex 桌面版是否安装。 */
+function kiroCrewCodexClient(client) {
+	return {
+		name: 'KiroCrew',
+		homeDir: (client && client.codexHomeDir) || '.codex',
+		codexApplyFile: (client && client.codexApplyFile) || KIROCREW_CODEX_APPLY_FILE(),
+	};
+}
+
+async function applyKiroCrew(cfg, log, client, detected) {
+	const codexClient = kiroCrewCodexClient(client);
+	/* Codex 写入器要求目录已存在（Codex 桌面版首次启动才会建）；这里我们自己建 */
+	fs.mkdirSync(codexRoot(codexClient), { recursive: true });
+	const codex = await writeCodex(cfg, log, codexClient);
+	if (!codex || codex.ok === false) return codex;
+	return writeKiroCrew(cfg, log, client, detected);
+}
+
+async function rollbackKiroCrewAll(log, client, detected) {
+	const crew = await rollbackKiroCrew(log, client, detected);
+	if (!crew || crew.ok === false) return crew;
+	return rollbackCodex(log, kiroCrewCodexClient(client));
+}
+
+/* ---------- Devin（走它内置的 ACP 客户端子系统） ---------- */
+/* 参数记录单独一份：不与 Codex 桌面版 / KiroCrew 的记录共用，否则两边交替配置后，
+ * 回滚会按另一方留下的记录去摘 model 行 / 判断模型目录该不该删。 */
+const DEVIN_CODEX_APPLY_FILE = () => path.join(HOME, '.ccb', 'devin-codex-apply.json');
+
+/** Devin 只负责拉起 ACP agent，供应商 / 密钥 / 模型目录一律由 agent 自己读的
+ *  ~/.codex/config.toml 决定，所以这里给 Codex 写入器传一个只带路径的假客户端，
+ *  不依赖 Codex 桌面版是否安装。 */
+function devinCodexClient(client) {
+	return {
+		name: 'Devin',
+		homeDir: (client && client.codexHomeDir) || '.codex',
+		codexApplyFile: (client && client.codexApplyFile) || DEVIN_CODEX_APPLY_FILE(),
+	};
+}
+
+async function applyDevin(cfg, log, client, detected) {
+	const codexClient = devinCodexClient(client);
+	/* Codex 写入器要求目录已存在（Codex 桌面版首次启动才会建）；这里我们自己建 */
+	fs.mkdirSync(codexRoot(codexClient), { recursive: true });
+	const codex = await writeCodex(cfg, log, codexClient);
+	if (!codex || codex.ok === false) return codex;
+	try {
+		return await writeDevin(cfg, log, client, detected);
+	} catch (e) {
+		/* 注册表没写进去就把刚写的 Codex 配置还原，免得留下「一半配置」 */
+		log(`Devin 本地 ACP 注册表写入失败，正在回滚刚写入的 Codex 配置：${e.message}`);
+		try { await rollbackCodex(log, codexClient); } catch {}
+		return { ok: false, error: e.message };
+	}
+}
+
+async function rollbackDevinAll(log, client, detected) {
+	const registry = await rollbackDevin(log, client, detected);
+	if (!registry || registry.ok === false) return registry;
+	return rollbackCodex(log, devinCodexClient(client));
+}
+
 /* ---------- 回滚 ---------- */
 /** 回滚单个配置目录的 models.json / settings.json（WorkBuddy 与 CodeBuddy 共用） */
 function modelsJsonIsCcbOnly(file) {
@@ -2923,9 +3386,7 @@ async function rollbackWorkBuddy(log, client, detected) {
 			try {
 				r = await restoreWorkBuddyModel({ exePath: exe, entries, label: client.name, log });
 			} finally {
-				await sleep(800);
-				const stop = await stopClient(client);
-				if (!stop.stopped) await stopClient(client);
+				await closeDebugInstance(client, log);
 			}
 			if (r.ok) {
 				changed++;
@@ -3484,6 +3945,12 @@ const WRITERS = {
 	aionclaw: { apply: writeAionClaw, rollback: rollbackAionClaw, needsClosed: true },
 	zcode: { apply: writeZCode, rollback: rollbackZCode, needsClosed: true },
 	codex: { apply: writeCodex, rollback: rollbackCodex, needsClosed: true },
+	jimeng: { apply: writeJimeng, rollback: rollbackJimeng, needsClosed: true },
+	loomy: { apply: writeLoomy, rollback: rollbackLoomy, needsClosed: true },
+	dsh: { apply: writeDsh, rollback: rollbackDsh, needsClosed: true },
+	perplexity: { apply: writePerplexity, rollback: rollbackPerplexity, needsClosed: true },
+	kirocrew: { apply: applyKiroCrew, rollback: rollbackKiroCrewAll, needsClosed: true },
+	devin: { apply: applyDevin, rollback: rollbackDevinAll, needsClosed: true },
 };
 
 /** 返回需要先关闭的进程名列表（空数组表示无需关闭） */
@@ -3502,7 +3969,12 @@ function guardProcesses(entry, client) {
  */
 async function closeBeforeWrite(client, running, log) {
 	log(`检测到 ${running.join('、')} 正在运行，正在自动关闭以便安全写入（若客户端里有未保存的编辑，请先保存；等待正常关闭超时后将强制结束进程）…`);
-	const { stopped } = await stopClient(client);
+	const { stopped, unknown } = await stopClient(client);
+	if (unknown) {
+		const msg = `暂时无法确认 ${client.name} 的进程状态，未关闭客户端，请稍后重试`;
+		log(msg);
+		return msg;
+	}
 	if (!stopped) {
 		const msg = `请先完全退出 ${client.name}（检测到 ${running.join('、')} 正在运行），再点一次一键配置`;
 		log(msg);
@@ -3510,6 +3982,23 @@ async function closeBeforeWrite(client, running, log) {
 	}
 	log(`已关闭 ${client.name}，继续写入配置。`);
 	return null;
+}
+
+/**
+ * 写入 / 回滚前的进程守卫。
+ * @returns {{ error: string|null, closed: boolean }} error 非空时调用方须直接失败返回
+ */
+async function guardBeforeWrite(entry, client, log) {
+	if (!guardProcesses(entry, client).length) return { error: null, closed: false };
+	const state = clientProcessState(client);
+	if (state.status === 'unknown') {
+		const msg = `暂时无法确认 ${client.name} 的进程状态，为避免写坏正在运行的客户端，本次未做任何修改，请稍后重试`;
+		log(msg);
+		return { error: msg, closed: false };
+	}
+	if (state.status !== 'running') return { error: null, closed: false };
+	const err = await closeBeforeWrite(client, state.names, log);
+	return { error: err, closed: !err };
 }
 
 async function applyConfig(clientId, cfg, detected) {
@@ -3524,21 +4013,15 @@ async function applyConfig(clientId, cfg, detected) {
 	const log = (msg) => logLines.push(msg);
 
 	/* 运行中先自动关闭，再写入 */
-	const guard = guardProcesses(entry, client);
-	if (guard.length) {
-		const running = runningAmong(guard);
-		if (running.length) {
-			const err = await closeBeforeWrite(client, running, log);
-			if (err) return { ok: false, error: err, log: logLines };
-		}
-	}
+	const guard = await guardBeforeWrite(entry, client, log);
+	if (guard.error) return { ok: false, error: guard.error, log: logLines, closed: false };
 
 	try {
 		const result = await entry.apply(cfg, log, client, detected);
-		return { ...result, log: logLines };
+		return { ...result, log: logLines, closed: guard.closed };
 	} catch (e) {
 		logLines.push(`错误：${e.message}`);
-		return { ok: false, error: e.message, log: logLines };
+		return { ok: false, error: e.message, log: logLines, closed: guard.closed };
 	}
 }
 
@@ -3548,20 +4031,14 @@ async function rollbackConfig(clientId, detected) {
 	if (!entry) return { ok: false, error: '该客户端暂不支持回滚' };
 	const logLines = [];
 	const log = (msg) => logLines.push(msg);
-	const guard = guardProcesses(entry, client);
-	if (guard.length) {
-		const running = runningAmong(guard);
-		if (running.length) {
-			const err = await closeBeforeWrite(client, running, log);
-			if (err) return { ok: false, error: err, log: logLines };
-		}
-	}
+	const guard = await guardBeforeWrite(entry, client, log);
+	if (guard.error) return { ok: false, error: guard.error, log: logLines, closed: false };
 	try {
 		const result = await entry.rollback(log, client, detected);
-		return { ...result, log: logLines };
+		return { ...result, log: logLines, closed: guard.closed };
 	} catch (e) {
 		logLines.push(`错误：${e.message}`);
-		return { ok: false, error: e.message, log: logLines };
+		return { ok: false, error: e.message, log: logLines, closed: guard.closed };
 	}
 }
 

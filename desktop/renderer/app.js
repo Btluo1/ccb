@@ -1,49 +1,221 @@
 'use strict';
 
-/* 与服务端 CCB 白名单一致，离线缓存和 verifyKey 回退也不得绕过。 */
-const CURATED_MODEL_IDS = new Set([
-	'glm-5.3',
-	'claude-fable-5.1',
-	'claude-opus-5',
-	'claude-4.8-opus',
-	'gpt-5.6-sol',
-	'grok-4.6',
-	'grok-4.7',
-	'kimi-k3',
-	'qwen3.8-max',
-	'glm-5.3-flash',
-	'deepseek-v4.1-flash',
-	'deepseek-v4-pro',
-	'gpt-6-astra',
-	'gpt-6.1-sol',
-	'gpt-6-sol',
-	'gpt-5.6-terra',
-	'claude-opus-5-5',
-	'claude-sonnet-4-5-20250929',
-	'claude-sonnet-4-6',
-	'claude-sonnet-5-5',
-	'claude-haiku-5-5',
-	'gemini-4-argon',
-	'gemini-4-carbon',
-	'gemini-4-neon',
-	'gemini-4-hydrogen',
-	'gemini-3.1-pro-preview',
-	'kimi-k3.1-pro',
-	'MiniMax-M4',
-	'gpt-6.2-astra',
-	'gpt-6.2-sol',
-	'gpt-6.1-terra',
-	'claude-fable-5-2',
-	'claude-opus-4-8',
-	'qwen4-max',
-	'glm-5.4',
-	'hy4',
+/* === CCB 模型选择规则开始（与 desktop/renderer/app.js 逐字一致，renderer-models-refresh.test.js 校验） ===
+/* CCB 收录中转站全部服务商的最新型号，覆盖文本 / 图像 / 视频 / 音频全部类型：
+ * 同类型只留最新型号（glm-5.3 与 glm-5.4 只留 glm-5.4），不同类型各留各的
+ * （MiniMax-M4 文本与 MiniMax-H3 视频都留）。
+ * 做法：把模型 id 拆成「系列名 + 版本号 + 日期戳」，按「模态 + 系列名」分组，
+ * 每组只留版本号最大的（版本号相同再比日期戳，完全相同则都留）。
+ * 系列名保留体积档（405b / a17b），所以同代不同参数规模的模型不会被当成同一个类型。
+ * 取完最新后再过一遍排除清单（老系列 / 重复变体 / 动作端点 / 单价单位填错），最终目录约 64 个。 */
+function parseModelId(id) {
+	const tokens = String(id || '').toLowerCase().split(/[-_.\s]+/).filter(Boolean);
+	const family = [];
+	const version = [];
+	const date = [];
+	let inDate = false;
+	const pushNumber = (raw) => {
+		const parts = String(raw).split('.').map(Number);
+		if (inDate) {
+			date.push(...parts);
+			return;
+		}
+		const digits = String(raw).replace('.', '');
+		const isDate =
+			/^\d{6}$/.test(digits) ||
+			/^\d{8}$/.test(digits) ||
+			(parts.length === 1 && parts[0] >= 1900 && parts[0] <= 2100);
+		if (isDate) {
+			inDate = true;
+			date.push(...parts);
+			return;
+		}
+		version.push(...parts);
+	};
+	for (const token of tokens) {
+		if (/^\d+$/.test(token) || /^\d+\.\d+$/.test(token)) {
+			pushNumber(token);
+			continue;
+		}
+		if (/^v\d+(?:\.\d+)?$/.test(token)) {
+			pushNumber(token.slice(1));
+			continue;
+		}
+		if (/^[a-z]?\d+(?:\.\d+)?b$/.test(token)) {
+			family.push(token);
+			continue;
+		}
+		(token.match(/\d+(?:\.\d+)?/g) || []).forEach(pushNumber);
+		const letters = token.replace(/\d+(?:\.\d+)?/g, '').replace(/[^a-z]/g, '');
+		if (letters) family.push(letters);
+	}
+	return { family: family.join('-'), version, date };
+}
+
+function compareNumbers(a, b) {
+	const max = Math.max(a.length, b.length);
+	for (let i = 0; i < max; i++) {
+		const x = a[i] ?? 0;
+		const y = b[i] ?? 0;
+		if (x !== y) return x > y ? 1 : -1;
+	}
+	return 0;
+}
+
+function compareModelId(a, b) {
+	const byVersion = compareNumbers(a.version, b.version);
+	return byVersion !== 0 ? byVersion : compareNumbers(a.date, b.date);
+}
+
+function selectLatestModels(models) {
+	const groups = new Map();
+	for (const model of Array.isArray(models) ? models : []) {
+		if (!model || !model.id) continue;
+		const parsed = parseModelId(model.id);
+		const key = `${model.modality || 'text'}::${parsed.family}`;
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key).push({ model, parsed });
+	}
+	const selected = [];
+	for (const items of groups.values()) {
+		let best = items[0];
+		for (const item of items) {
+			if (compareModelId(item.parsed, best.parsed) > 0) best = item;
+		}
+		for (const item of items) {
+			if (compareModelId(item.parsed, best.parsed) === 0) selected.push(item.model);
+		}
+	}
+	return selected;
+}
+
+/* 排除清单：老系列、同厂商重复变体、动作型端点，以及中转站把「每百万 token」价格
+ * 填进 unit=token 的条目（会显示成天价）。排除在「取最新」之后执行，被排除的系列整体
+ * 不进目录；中转站上新模型仍会自动收录，不需要再维护白名单。 */
+const EXCLUDED_MODEL_IDS = new Set([
+	/* 文本：老系列 / 上一代 / 同厂商开源尺寸 / 非 API 型号 */
+	'llama-2-7b',
+	'llama-3.1-8b',
+	'llama-3.1-70b',
+	'llama-3.1-405b',
+	'llama-3.2-11b-vision-instruct',
+	'llama-3.2-90b-vision-instruct',
+	'gpt-4-turbo-2024-04-09',
+	'gpt-4o-2024-11-20',
+	'gpt-4o-mini-2024-07-18',
+	'o3-mini-2025-01-31',
+	'gpt-chat-latest',
+	'gpt-5-codex',
+	'gpt-5.4-mini',
+	'gpt-5.4-nano-2026-03-17',
+	'deepseek-v3-1',
+	'doubao-seed-1-8-251228',
+	'doubao-seed-2-0-code-preview-260215',
+	'gemini-3-flash-preview',
+	'gemini-3.5-flash-lite',
 	'hy4-preview',
+	'qwq-32b',
+	'qwen-flash',
+	'qwen-plus-character',
+	'qwen3-vl-plus',
+	'qwen3.7-plus',
+	'qwen3.5-35b-a3b',
+	'qwen3.5-122b-a10b',
+	'qwen3.5-397b-a17b',
+	'qwen3.6-27b',
+	/* 图像：预览版重复 / 老版本 / 单价单位填错（保留同名的 -c 按次版） */
+	'gpt-image-2',
+	'gpt-image-2.6-flare',
+	'gpt-image-2.6-sunburst',
+	'gemini-3-pro-image-preview',
+	'gemini-3.1-flash-image-preview',
+	'gemini-3.1-flash-lite-image',
+	'doubao-seedream-3-0-t2i-250415',
+	'qwen-image-max-2025-12-30',
+	'z-image-turbo',
+	'kling-image-v4-long',
+	'muse-image',
+	/* 视频：同厂商多版本 / 重复条目 */
+	'minimax-h3-z',
+	'doubao-seedance-2-0-fast-260128',
+	'doubao-seedance-2-0-mini-260615',
+	'doubao-seedance-2-5-flash-261115',
+	'wan2.5-i2v-preview',
+	'wan2.6-i2v',
+	'happyhorse-1.1-i2v',
+	'happywan',
+	'viduq2',
+	'viduq3-turbo',
+	'viduq3-pro',
+	/* 音频：上一代 */
+	'eleven_flash_v2_5',
+	'eleven_multilingual_v2',
+	'eleven_v3_conversational',
+	/* 向量 / 重排：桌面客户端调不通，且单价单位填错 */
+	'text-embedding-3-large',
+	'text-embedding-3-small',
+	'text-embedding-ada-002',
+	'qwen3-rerank',
 ]);
 
+/* Midjourney 的 mj_* 是动作端点（生图 / 变体 / 扩图…），不是模型 */
+const EXCLUDED_MODEL_PREFIXES = ['mj_'];
+
+function isExcludedModel(model) {
+	const id = String((model && model.id) || '').toLowerCase();
+	if (!id) return false;
+	if (EXCLUDED_MODEL_IDS.has(id)) return true;
+	return EXCLUDED_MODEL_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
+function selectCatalogModels(models) {
+	return selectLatestModels(models).filter((m) => !isExcludedModel(m));
+}
+/* === CCB 模型选择规则结束 === */
+
+/* 即梦只写 CCB 为它精选的模型（agent 对话用的文本模型 + 音视频理解模型）：与
+ * electron/lib/jimengwriter.js 的 JIMENG_MODEL_IDS 保持一致（jimengwriter.test.js 会校验两边相同）。 */
+const JIMENG_MODEL_IDS = new Set([
+	'gpt-6.3-astra',
+	'glm-5.4',
+	'glm-5.3-flash',
+	'deepseek-v4.1-flash',
+	'MiniMax-M4',
+	'gpt-6.2-sol',
+	'claude-fable-5-2',
+	'grok-4.7',
+	'qwen4-max',
+	'qwen3.8-omni-flash',
+	'kimi-k3.1-pro',
+	'hy4',
+	'gemini-4-argon',
+	'gemini-3.8-flash',
+]);
+/* 教程与后续步骤里首推的模型（即梦围绕音视频素材工作） */
+const JIMENG_PREFERRED_MODEL_ID = 'gpt-6.3-astra';
+
+/* 模态标签：模型目录按类型分组展示 */
+const MODALITY_LABELS = {
+	text: '文本',
+	image: '图像',
+	video: '视频',
+	audio: '音频',
+	embedding: '向量',
+	rerank: '重排',
+};
+const MODALITY_ORDER = ['text', 'image', 'video', 'audio', 'embedding', 'rerank'];
+const modalityOf = (m) => (m && m.modality) || 'text';
+const modalityLabel = (modality) => MODALITY_LABELS[modality] || modality;
+
+/* 桌面客户端的模型选择器只能发对话请求：图像 / 视频 / 音频 / 向量 / 重排模型写进去也调不通
+ * （Trae 系还会对每个模型跑连通性测试，白白拖慢配置），所以一键配置只写文本模型。 */
+const isChatModel = (m) => modalityOf(m) === 'text';
+
+/* TeleAgent 每个供应商最多 50 个模型（teleagentui.js 会直接报错） */
+const TELEAGENT_MAX_MODELS = 50;
+
 function filterAvailableModels(raw) {
-	return (Array.isArray(raw) ? raw : [])
-		.filter((m) => m && CURATED_MODEL_IDS.has(m.id) && m.available !== false);
+	return selectCatalogModels(raw).filter((m) => m.available !== false);
 }
 
 const $ = (s, el) => (el || document).querySelector(s);
@@ -98,7 +270,9 @@ const state = {
 };
 
 const selectedModels = () => state.models;
-const modelIds = () => state.models.map((m) => m.id);
+/* 写进客户端的模型：只有对话（文本）模型，见 isChatModel */
+const chatModels = () => state.models.filter(isChatModel);
+const modelIds = () => chatModels().map((m) => m.id);
 const fmtCredits = (n) => '$' + Number(n || 0).toFixed(2);
 /* 用量金额常小到 $0.000x 级别，固定 2 位小数会显示成 $0.00，这里用 4 位 */
 const fmtUsage = (n) => {
@@ -122,7 +296,7 @@ function persist() {
 		apiBaseUrl: state.apiBase,
 		anthropicBaseUrl: state.anthropicBase,
 		accountApiBase: state.accountApiBase,
-		models: state.models.map((m) => ({ id: m.id, selected: true })),
+		models: state.models.map((m) => ({ id: m.id, modality: modalityOf(m), selected: true })),
 	defaultModel: state.defaultModel,
 	cursorMode: state.cursorMode,
 	cursorUpstream: state.cursorUpstream || {},
@@ -268,9 +442,10 @@ async function loadModelsSilently() {
 	try {
 		const m = await window.ccb.api.models();
 		if (m && Array.isArray(m.models)) {
+			renderPricing(m.models);
 			const list = filterAvailableModels(m.models);
 			if (list.length) {
-				state.models = list.map((x) => ({ id: x.id, codebuddyModel: x.codebuddyModel || x.id, selected: true }));
+				state.models = toStateModels(list);
 				ensureDefaultModel();
 				persist();
 				renderModels();
@@ -278,16 +453,80 @@ async function loadModelsSilently() {
 		}
 	} catch {
 		/* 网络异常：保留本地缓存列表 */
+		if (!$('#pricingRows').children.length) renderPricing([]);
 	}
+}
+
+function toStateModels(list) {
+	return list.map((x) => ({
+		id: x.id,
+		modality: modalityOf(x),
+		codebuddyModel: x.codebuddyModel || x.id,
+		selected: true,
+	}));
 }
 
 function renderModels() {
 	const box = $('#modelsBox');
 	$('#modelCnt2').textContent = state.models.length;
 	box.style.display = state.models.length ? '' : 'none';
+	/* 已知模态按固定顺序排，未知模态（中转站新增的类型）追加在后面，不能漏显示 */
+	const order = MODALITY_ORDER.concat(
+		[...new Set(state.models.map(modalityOf))].filter((k) => !MODALITY_ORDER.includes(k))
+	);
 	$('#modelChips').innerHTML = state.models.length
-		? state.models.map((m) => `<span class="chip">${esc(m.id)}</span>`).join('')
+		? order
+				.map((modality) => {
+					const ids = state.models.filter((m) => modalityOf(m) === modality);
+					if (!ids.length) return '';
+					return `<div class="chip-group"><span class="chip-label">${esc(modalityLabel(modality))}（${ids.length}）</span>${
+						ids.map((m) => `<span class="chip">${esc(m.id)}</span>`).join('')
+					}</div>`;
+				})
+				.join('')
 		: '';
+}
+
+/* 单价可能小到 $0.00000975（按 token 计的视频模型），固定 2 位小数会显示成 $0.00；
+ * 有效数字取 6 位，与 Codeb 站点的价目显示一致 */
+function fmtPrice(n) {
+	const v = Number(n);
+	if (!Number.isFinite(v)) return '';
+	return '$' + Number(v.toPrecision(6));
+}
+
+/* 非文本模型按 Codeb 标注的计费单位计价；unit=token 的单价是「每个 token」，
+ * 显示时换算成每百万 token（与 Codeb 站点同一口径） */
+const UNIT_LABELS = { second: '秒', call: '次', credit: 'credit', token: '百万 token' };
+
+function tokenPriceCell(input, output) {
+	if (!Number.isFinite(input) || !Number.isFinite(output)) return '';
+	return `${fmtPrice(input)} / ${fmtPrice(output)}`;
+}
+
+function unitPriceCell(m) {
+	if (!Number.isFinite(m.unitPrice)) return '';
+	const scale = m.unit === 'token' ? 1e6 : 1;
+	const out = Number.isFinite(m.unitPriceOutput) ? ` / ${fmtPrice(m.unitPriceOutput * scale)}` : '';
+	return `${fmtPrice(m.unitPrice * scale)}${out} / ${UNIT_LABELS[m.unit] || m.unit || ''}`;
+}
+
+function renderPricing(models) {
+	const rows = selectCatalogModels(models);
+	if (!rows.length) {
+		$('#pricingCnt').textContent = '0';
+		$('#pricingRows').innerHTML = '';
+		$('#pricingRule').textContent = 'Codeb 价格暂未完整返回，请稍后重新打开或刷新；不会使用旧价目代替。';
+		return;
+	}
+	$('#pricingCnt').textContent = rows.length;
+	$('#pricingRule').textContent = '价格与 Codeb 当前价目同步：文本模型按 USD / 1M tokens（输入 / 输出）计费；图像 / 视频 / 音频等按 Codeb 标注的计费单位（次 / 秒 / 张 / 字符 / credit / token）计费。';
+	$('#pricingRows').innerHTML = rows.map((m) => {
+		const availability = m.available === false ? '<small>暂不可用</small>' : '';
+		const official = tokenPriceCell(m.officialInput, m.officialOutput) || '—';
+		const ours = tokenPriceCell(m.input, m.output) || unitPriceCell(m) || '—';
+		return `<tr><td>${esc(m.name || m.id)}<small>${esc(m.id)}</small><small>${esc(m.vendor || '')}</small>${availability}</td><td>${esc(modalityLabel(modalityOf(m)))}</td><td>${official}</td><td class="ours">${ours}</td></tr>`;
+	}).join('');
 }
 
 /* ================= 平台密钥（按 provider 缓存） ================= */
@@ -335,9 +574,17 @@ function clientApiBase(c) {
 
 /* WorkBuddy / CodeBuddy 使用平台为 CodeBuddy 映射的模型名 */
 function clientModelIds(c) {
-	return c.writer === 'workbuddy' || c.writer === 'codebuddy'
-		? state.models.map((m) => m.codebuddyModel || m.id)
-		: modelIds();
+	const chat = chatModels();
+	let ids;
+	if (c.writer === 'jimeng') ids = chat.map((m) => m.id).filter((id) => JIMENG_MODEL_IDS.has(id));
+	else if (c.writer === 'workbuddy' || c.writer === 'codebuddy') ids = chat.map((m) => m.codebuddyModel || m.id);
+	else ids = chat.map((m) => m.id);
+	if (c.writer === 'teleagent' && ids.length > TELEAGENT_MAX_MODELS) {
+		/* 超出上限时保留默认模型，其余按目录顺序截断（写入器会直接报错） */
+		const preferred = ids.includes(state.defaultModel) ? state.defaultModel : ids[0];
+		ids = [preferred, ...ids.filter((id) => id !== preferred)].slice(0, TELEAGENT_MAX_MODELS);
+	}
+	return ids;
 }
 
 /* ================= 兑换卡 ================= */
@@ -395,7 +642,7 @@ function codeBlock(text) {
 
 /* 各客户端手动教程（v = { base, key, model, hasKey }），返回 HTML */
 const MANUAL_GUIDES = {
-	/* Trae 系（TRAE CN / Trae / TraeWork）：BYOK 自定义模型界面可填 base_url + 密钥 */
+	/* Trae 系（TRAE CN / Trae）：BYOK 自定义模型界面可填 base_url + 密钥 */
 	traeui: (v) => `
 		<div class="qa-note">需要客户端账号已登录，且账号开通了「自定义模型（BYOK）」功能；不同版本界面略有差异，以客户端实际显示为准。一键配置可一次配完全部模型并设默认模型，建议优先使用。</div>
 		<ol class="qa-steps">
@@ -532,6 +779,60 @@ const MANUAL_GUIDES = {
 			<li>编辑 <code>~/.codex/config.toml</code>，把下面内容加入文件（顶层两行放最上面）：${codeBlock(`model_provider = "ccb"\nmodel = "${v.model}"\n\n[model_providers.ccb]\nname = "CCB"\nbase_url = "${v.base}"\nwire_api = "responses"\nexperimental_bearer_token = "${v.key}"`)}</li>
 			<li>启动 Codex 即按该模型对话；模型选择器仍显示内置模型属正常（选择器目录由一键配置写入，不影响手动配置生效）。</li>
 		</ol>`,
+	/* 即梦：界面没有 BYOK 入口，只能写本地 agent 声明的「可编辑本地模型清单」。
+	 * 条目里绝不能带 transport（transport:"modelhub" 走有状态 Responses + ?ak= 鉴权，
+	 * transport:"openai" 与 kind:"openai_responses" 则整轮发不出请求，见 jimengwriter.js）。
+	 * 只写 CCB 为即梦精选的模型：目录里一个都没有时不给片段，免得用户手写一个用不上的模型。 */
+	jimeng: (v) => {
+		if (!v.model) {
+			return `<div class="qa-note warn">即梦只能写 CCB 为它精选的模型，而当前可用模型里一个都没有（需要 <code>${esc([...JIMENG_MODEL_IDS].join('、'))}</code>），暂时无法为即梦生成配置片段。</div>`;
+		}
+		const base = v.base.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses)$/i, '').replace(/\/+$/, '');
+		const frag = JSON.stringify({
+			[`ccb-${v.model}`]: {
+				kind: 'openai',
+				context_window: 128000,
+				compact_trigger_tokens: 96000,
+				config: { model_name: v.model, endpoint_id: v.model, max_tokens: 8192, base_url: base, api_key: v.key },
+			},
+		}, null, 2);
+		return `
+		<div class="qa-note warn">即梦的界面<b>没有</b>可填自定义地址的入口，只能写它本地 agent 的模型清单；条目里<b>不要写 <code>transport</code></b>，否则会走有状态的 modelhub 通道或完全发不出请求。CCB 只给即梦写它精选的模型（首推 <code>${esc(v.model)}</code>），其余模型不用写；视频 / 图像 / 语音生成仍走即梦官方接口。密钥已代入下方片段。</div>
+		<ol class="qa-steps">
+			<li>完全退出即梦（含系统托盘），并确认任务管理器里没有残留的 <code>dreamina-pc-agent.exe</code>（agent 不会重读模型文件）。</li>
+			<li>编辑 <code>~/.dreamina_agent/models.local.json</code>（若客户端带 <code>--user-data-dir</code> 启动过，则在 <code>%APPDATA%\\dreamina-desktop\\agent-home\\models.local.json</code>），把下面内容加进 <code>models</code> 对象：${codeBlock('"models": {\n  …原有内容…\n  ' + frag + '\n}')}</li>
+			<li>启动即梦并<b>登录账号</b>（未登录时本地 agent 不启动，模型选择器里看不到自定义模型）。</li>
+			<li>在对话的模型选择器里选带 <code>ccb-</code> 前缀的模型；模型选择按对话保存，<b>每个新对话都要重新选一次</b>。</li>
+		</ol>`;
+	},
+	/* Loomy：设置 → 通用 → 模型里有官方「添加服务商」通道，写的是同一份
+	 * ~/.loomy/config.json + ~/.loomy/secrets/<ref>.enc（服务商 ID 存成 provider-custom-<ID>，
+	 * credentialRef 恒等于 id，重复 ID 会被拒）。 */
+	loomy: (v) => {
+		const base = v.base.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses)$/i, '').replace(/\/+$/, '');
+		return `
+		<div class="qa-note">Loomy 的自定义供应商与 API Key 都存在本机（<code>~/.loomy/config.json</code> 与 <code>~/.loomy/secrets/</code>），手动添加与一键配置等价；已经一键配置过就不要再重复添加（服务商 ID 重复会被拒绝）。API 地址只填到 <code>/v1</code>，<b>不要</b>带 <code>/chat/completions</code>。</div>
+		<ol class="qa-steps">
+			<li>打开 Loomy 的 <b>设置 → 通用 → 模型</b>，点 <b>添加服务商</b>。</li>
+			<li>第一步：服务商 ID 填 <code>ccb</code>（英文、数字和连字符，创建后不可修改，客户端会存成 <code>provider-custom-ccb</code>），名称填 <code>CCB</code>，接口协议选 <b>OpenAI Chat Completions</b>，API 地址填 <code>${esc(base)}</code>，点「下一步」。</li>
+			<li>第二步：粘贴上方的 API 密钥，点 <b>添加模型</b> 逐个填入模型 ID（必须是 CCB 的真实模型名）：${codeBlock(JSON.stringify(v.models))}；上下文窗口可填 <code>128000</code>、最大输出长度填 <code>8192</code>，保存。</li>
+			<li>新建对话会使用这里选的模型；已有对话保留原来的模型，需要时在对话的模型选择器里切换。</li>
+		</ol>`;
+	},
+	/* Perplexity：官方「Custom inference endpoint」通道，设置 → Advanced 里填
+	 * Base URL / API key / Model / Vision，与一键配置写的是同一份
+	 * ~/.perplexity/profiles/<profile>/runtime-app-settings.json。 */
+	perplexity: (v) => {
+		const base = v.base.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses)$/i, '').replace(/\/+$/, '');
+		return `
+		<div class="qa-note">Perplexity 桌面端有官方「自定义推理端点」入口，手动填写与一键配置等价。该端点<b>只在 Local mode 下生效</b>，不影响官方搜索与问答；Local mode 是否可用由客户端按订阅与本机 GPU 显存自行判定。</div>
+		<ol class="qa-steps">
+			<li>打开 Perplexity 的 <b>Settings → Advanced</b>，点 <b>Custom inference endpoint</b> 展开。</li>
+			<li>Base URL 填 <code>${esc(base)}</code>（OpenAI 兼容 <code>/v1</code> 端点，不要带 <code>/chat/completions</code>），API key 粘贴上方的密钥。</li>
+			<li>Model 填 <code>${esc(v.model)}</code>；Vision 按模型是否支持图片输入决定（不确定就先关掉）。</li>
+			<li>保存后进入 <b>Local mode</b> 使用；端点会按 <code>/v1/models</code> 列出可用模型，可据此核对模型名。</li>
+		</ol>`;
+	},
 	generic: (v) => `
 		<ol class="qa-steps">
 			<li>在客户端的「自定义模型 / BYOK」入口里，选择 OpenAI 兼容类型。</li>
@@ -540,9 +841,51 @@ const MANUAL_GUIDES = {
 		</ol>
 		<div class="qa-note">若你的客户端不在上列，可到官网 ccb.btluo.com 查看最新支持列表。</div>`,
 };
+/* KiroCrew：界面里没有可填自定义地址的入口（自带的 KAS 引擎必须登录 Kiro 账号、走 Kiro 官方
+ * 私有协议），唯一通道是内置的 codex harness，供应商与密钥由 ~/.codex/config.toml 决定，
+ * 因此手动配置等价于「自己改这两份文件」。 */
+MANUAL_GUIDES.kirocrew = (v) => {
+	const base = v.base.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses)$/i, '').replace(/\/+$/, '');
+	return `
+	<div class="qa-note warn">KiroCrew <b>没有</b>可填自定义地址 / 自定义模型的界面入口：它自带的引擎必须登录 Kiro 账号并走 Kiro 官方服务。CCB 走的是它内置的 <b>codex harness</b>，需要先装好适配器，否则新建会话会报 <code>codex-acp not found</code>。</div>
+	<ol class="qa-steps">
+		<li>先装适配器（需要本机已有 Node.js / npm）：${codeBlock('npm i -g @agentclientprotocol/codex-acp')}</li>
+		<li>编辑 <code>~/.codex/config.toml</code>，把默认供应商指向 CCB（密钥内联在这份文件里，<b>不会</b>进 KiroCrew 的加密库）：${codeBlock(`model_provider = "ccb"\nmodel = "${v.model}"\n\n[model_providers.ccb]\nname = "CCB"\nbase_url = "${base}"\nwire_api = "responses"\nexperimental_bearer_token = "${v.key}"`)}</li>
+		<li>编辑 <code>~/.kiro/crew/config.json</code>（该文件由 KiroCrew 的本机网关生成并会回写，<b>改前先完全退出 KiroCrew（含托盘）</b>），把 <code>agent</code> 段里的两项改成：${codeBlock('"acp_backend": "codex",\n"model": "' + v.model + '"')}</li>
+		<li>重新启动 KiroCrew，新建会话即走 CCB；模型选择器里认准 CCB 写入的模型。</li>
+	</ol>`;
+};
 MANUAL_GUIDES.codebuddy = MANUAL_GUIDES.workbuddy;
 
-/* Qoder 系桌面版：无法手动接入（服务端权益校验会拒绝），给一键失败的排查步骤 */
+/* DeepSeek Harness：界面里可以手动添加自定义提供商（Models 页），但它只写 profile patch，
+ * 一键配置额外把密钥写进凭据存储并设好默认模型。 */
+MANUAL_GUIDES.dsh = (v) => `
+	<div class="qa-note">一键配置会写 <code>~/.dsh/profiles/desktop/cordis.patch.yml</code>（客户端自己的配置层）与 <code>~/.dsh/.credentials.yaml</code>，写入前必须<b>完全退出</b> DeepSeek Harness（含系统托盘），配置只在启动时组合一次。手动添加走的是同一层文件。</div>
+	<ol class="qa-steps">
+		<li>打开 DeepSeek Harness，进入 <b>设置 → 模型</b>，添加自定义提供商。</li>
+		<li>协议选 <b>Chat Completions</b>，API 地址粘贴上方的服务地址（以 <code>/v1</code> 结尾，不要带 <code>/chat/completions</code>），API 密钥粘贴上方的密钥。</li>
+		<li>添加模型 <code>${esc(v.model)}</code>，上下文窗口填 <code>128000</code>、最大输出填 <code>8192</code>（可按模型实际能力调整）；其它 CCB 模型按同样步骤添加。</li>
+		<li>若网关对每个请求都返回 400，在该提供商的兼容设置里把输出上限字段改为 <code>max_tokens</code>（pi-ai 默认发 <code>max_completion_tokens</code>）。</li>
+		<li>保存后新建会话，在模型选择器里选中该模型；已有会话的模型选择不会被改动。</li>
+	</ol>`;
+
+/* Devin：界面里同样没有可填自定义地址 / 自定义模型的入口（模型全部来自 Devin 服务端目录），
+ * 唯一通道是它内置的 ACP 客户端子系统：本地注册表里登记一个 agent，Devin 负责拉起，
+ * 供应商与密钥由 ~/.codex/config.toml 决定。手动配置等价于「自己写这两份文件」。 */
+MANUAL_GUIDES.devin = (v) => {
+	const base = v.base.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses)$/i, '').replace(/\/+$/, '');
+	return `
+	<div class="qa-note warn">Devin <b>没有</b>可填自定义地址 / 自定义模型的界面入口：模型全部来自 Devin 服务端下发的目录，打包进去的 CLI 也不认 OpenAI 兼容后端。CCB 走的是它内置的 <b>ACP 客户端子系统</b>，需要先装好适配器。</div>
+	<ol class="qa-steps">
+		<li>先装适配器（需要本机已有 Node.js / npm）：${codeBlock('npm i -g @agentclientprotocol/codex-acp')}</li>
+		<li>编辑 <code>~/.codex/config.toml</code>，把默认供应商指向 CCB（密钥内联在这份文件里，<b>不会</b>进 Devin 的任何配置）：${codeBlock(`model_provider = "ccb"\nmodel = "${v.model}"\n\n[model_providers.ccb]\nname = "CCB"\nbase_url = "${base}"\nwire_api = "responses"\nexperimental_bearer_token = "${v.key}"`)}</li>
+		<li><b>完全退出 Devin</b> 后，编辑用户数据目录下的 <code>acp\\registry.json</code>（当前版本在 <code>%APPDATA%\\Code\\User\\acp\\registry.json</code>；一键配置的日志里会打印实际路径），加入下面这个 agent（<b>不要</b>加 <code>cognition.ai/bundled</code>，加上会被换回内置 CLI 并要求登录）：${codeBlock('{\n  "version": "1.0.0",\n  "agents": [\n    {\n      "id": "devin-cli",\n      "name": "CCB",\n      "version": "1.0.0",\n      "description": "CCB 中转模型（通过 codex-acp 适配器）",\n      "distribution": { "npx": { "package": "@agentclientprotocol/codex-acp" } }\n    }\n  ]\n}')}</li>
+		<li>重新打开 Devin，<b>信任工作区</b>（非 websocket 的本地 agent 只在已信任的工作区里才会被拉起），在 agent 选择器里选 <b>CCB</b> 新建会话即走 CCB 中转。</li>
+		<li>注意：<code>devin-cli</code> 这个 id 会顶掉自带的「Devin Local」（同一 id 本地优先），删掉这条 agent 即可恢复。</li>
+	</ol>`;
+};
+
+/* QoderWork / 千问办公：聊天走 worker runtime 桥接补丁，手动接入必被服务端权益拒绝，给一键失败的排查步骤 */
 const qoderManualHtml = () => `
 	<div class="qa-note warn">该客户端<b>暂不支持手动配置</b>：它的自定义模型请求由服务端按账号权益校验，手动填入 CCB 地址会被拒绝（表现为对话报「系统发生异常」），必须由 CCB 写入本地桥接补丁后使用。</div>
 	<p>一键配置失败时，按以下步骤排查后重试：</p>
@@ -552,7 +895,20 @@ const qoderManualHtml = () => `
 		<li>检查杀毒软件 / 安全管家是否拦截了对该目录的写入，必要时将 CCB 与该目录加入白名单。</li>
 		<li>仍不行：把该客户端「详情」里的日志内容反馈给我们排查。</li>
 	</ol>`;
-MANUAL_GUIDES.qoderappcn = qoderManualHtml;
+/* Qoder 桌面版（国际版 / CN 版，writer=qoderappcn）：0.6.9 起的自定义模型走 settings.json
+ * 顶层 providers.ccb 通道，客户端界面里没有可填自定义地址的入口（BYOK 只能从内置 Provider
+ * 目录里选），因此同样不能手动接入；排查步骤里去掉桥接补丁相关说法。 */
+const qoderAppManualHtml = () => `
+	<div class="qa-note warn">该客户端<b>暂不支持手动配置</b>：它的界面没有可填自定义地址的入口，必须由 CCB 写入本地 <code>settings.json</code> 的 <code>providers.ccb</code> 供应商通道；是否开放自定义模型由账号服务端权限决定。</div>
+	<p>一键配置失败时，按以下步骤排查后重试：</p>
+	<ol class="qa-steps">
+		<li>彻底退出该客户端（包括系统托盘里的后台进程），回到本窗口重新点「一键配置并启动」。</li>
+		<li>确认客户端已登录账号；未登录时模型选择器不显示自定义模型。</li>
+		<li>仍失败：退出 CCB，右键 CCB 图标选「以管理员身份运行」后重试（客户端装在 C:\\Program Files 等系统目录时必须管理员权限）。</li>
+		<li>检查杀毒软件 / 安全管家是否拦截了对该目录的写入，必要时将 CCB 与该目录加入白名单。</li>
+		<li>仍不行：把该客户端「详情」里的日志内容反馈给我们排查。</li>
+	</ol>`;
+MANUAL_GUIDES.qoderappcn = qoderAppManualHtml;
 MANUAL_GUIDES.qoderwork = qoderManualHtml;
 MANUAL_GUIDES.qwenwork = qoderManualHtml;
 
@@ -578,8 +934,13 @@ function renderManual() {
 		</div>`;
 	const model = state.defaultModel || modelIds()[0] || 'glm-5.3';
 	const availableModels = clientModelIds(c);
-	const models = [model, ...availableModels.filter((id) => id !== model)];
-	$('#manualBody').innerHTML = manualGuideHtml(c, { base: displayBase, key: key || 'sk-ccb-你的密钥', model, models, hasKey: !!key });
+	/* 即梦只写它精选的那份模型：教程片段里的模型必须取自那一份，首推音视频理解模型 */
+	const jimeng = c.writer === 'jimeng';
+	const guideModel = jimeng
+		? (availableModels.includes(JIMENG_PREFERRED_MODEL_ID) ? JIMENG_PREFERRED_MODEL_ID : (availableModels[0] || ''))
+		: model;
+	const models = jimeng ? availableModels : [model, ...availableModels.filter((id) => id !== model)];
+	$('#manualBody').innerHTML = manualGuideHtml(c, { base: displayBase, key: key || 'sk-ccb-你的密钥', model: guideModel, models, hasKey: !!key });
 }
 
 async function openManual() {
@@ -611,6 +972,24 @@ function closeManual() {
 	$('#manualDim').hidden = true;
 	$('#manualModal').hidden = true;
 }
+
+/* 版本闸门弹窗：列出不是最新版的客户端。只有「我知道了」，没有「继续配置」——
+ * 旧版客户端的写入方式与新版可能不同，强行写入容易出现「配置成功却没效果」。 */
+function openUpgradeModal(outdated) {
+	$('#upgradeList').innerHTML = outdated.map((c) => {
+		const v = c.versionInfo || {};
+		return `<div class="upgrade-item"><b>${esc(c.name)}</b><span>当前 ${esc(v.current || '未识别')} · 最新 ${esc(v.latest || '未知')}</span></div>`;
+	}).join('');
+	$('#upgradeDim').hidden = false;
+	$('#upgradeModal').hidden = false;
+}
+
+function closeUpgradeModal() {
+	$('#upgradeDim').hidden = true;
+	$('#upgradeModal').hidden = true;
+}
+
+const upgradeOpen = () => !$('#upgradeModal').hidden;
 
 /* ================= 客户端卡片 ================= */
 /* 客户端图标：优先用真实品牌图标（icons/<brand>.png），加载失败回退到字母徽标 */
@@ -717,12 +1096,40 @@ function toggleSelect(id) {
 /* ================= 一键配置并启动 ================= */
 const BTN_HTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg> 一键配置并启动`;
 
+/* 版本闸门：一键配置前查一次选中客户端的在线最新版本，确认落后（update-available）
+ * 就弹窗要求先升级，本次不写入、不关闭、不启动任何客户端。
+ * 查不到在线版本（MSIX 包、多数客户端没有可识别的更新源）或查询失败一律放行：
+ * 把「无法确认」也拦下会让一键配置基本不可用。 */
+async function ensureClientsUpToDate() {
+	const selected = state.clients.filter((c) => state.selection[c.id] && c.installed && !HIDDEN_CLIENTS.has(c.id)).slice(0, 1);
+	if (!selected.length) return true;
+	let fresh;
+	try {
+		fresh = await window.ccb.checkClientVersions();
+	} catch (e) {
+		toast('客户端版本检测失败，已跳过版本检查：' + ((e && e.message) || e || '未知错误'));
+		return true;
+	}
+	const versions = new Map((Array.isArray(fresh) ? fresh : []).map((c) => [c.id, c.versionInfo]));
+	state.clients = state.clients.map((c) => (versions.has(c.id) ? { ...c, versionInfo: versions.get(c.id) } : c));
+	renderClients();
+	renderPanel();
+	const outdated = selected
+		.map((c) => state.clients.find((x) => x.id === c.id))
+		.filter((c) => c && c.versionInfo && c.versionInfo.status === 'update-available');
+	if (!outdated.length) return true;
+	openUpgradeModal(outdated);
+	return false;
+}
+
 async function applyAll() {
 	const btn = $('#applyAllBtn');
 	btn.disabled = true;
-	btn.innerHTML = '正在自动配置…';
+	btn.innerHTML = '正在检测客户端版本…';
 
 	try {
+		if (!(await ensureClientsUpToDate())) return;
+		btn.innerHTML = '正在自动配置…';
 		await applyAllInner();
 	} catch (e) {
 		/* IPC 异常（主进程处理抛错、窗口重载等）必须有可见反馈——
@@ -763,7 +1170,16 @@ async function applyAllInner() {
 			const k = await ensureKey('openai');
 			if (k) {
 				const v = await window.ccb.verifyKey(k.baseUrl || state.apiBase, k.apiKey);
-				if (v.ok) list = filterAvailableModels(v.models.map((id) => ({ id })));
+				if (v.ok) {
+					/* 中转站 /v1/models 只给 id、不带模态：优先用本地缓存（带模态）按中转站
+					 * 实际提供的 id 取交集，实在没有缓存才退回纯 id 列表（全部按文本处理） */
+					const live = new Set(v.models);
+					const cached = filterAvailableModels(state.models);
+					list = cached.length
+						? cached.filter((x) => live.has(x.id))
+						: filterAvailableModels(v.models.map((id) => ({ id })));
+					if (cached.length && !list.length) list = cached;
+				}
 			}
 		}
 		if (!list.length && state.models.length) {
@@ -776,7 +1192,7 @@ async function applyAllInner() {
 			toast('未获取到可用模型，请稍后重试');
 			return;
 		}
-		state.models = list.map((x) => ({ id: x.id, codebuddyModel: x.codebuddyModel || x.id, selected: true }));
+		state.models = toStateModels(list);
 		ensureDefaultModel();
 		persist();
 		renderModels();
@@ -809,7 +1225,7 @@ async function applyAllInner() {
 					 * 真正原因（登录过期 / 网络异常），把原因直接写进结果与日志 */
 					const why = keyFetchError() || '获取平台密钥失败，请检查网络后重试';
 					state.lastLog[c.id] = { ok: false, text: why };
-					state.results[c.id] = { ok: false, text: why, warning: null, error: why, launch: null, proxyError: null };
+					state.results[c.id] = { ok: false, text: why, warning: null, error: why, launch: null, proxyError: null, closed: false };
 				} else {
 					const r = await window.ccb.applyConfig(c.id, {
 						apiKey: k.apiKey,
@@ -835,13 +1251,14 @@ async function applyAllInner() {
 						ok: !!r.ok, text, warning: r.warning || null, error: r.error || null,
 						launch: r.keepRunning ? { status: 'launched', message: '已启动' } : null,
 						proxyError,
+						closed: !!r.closed,
 					};
 				}
 			} catch (e) {
 				/* 单个客户端的 IPC 异常记入结果继续走完流程，不能把 running 卡死在「配置中…」 */
 				const why = '配置过程出错：' + ((e && e.message) || e || '未知错误');
 				state.lastLog[c.id] = { ok: false, text: why };
-				state.results[c.id] = { ok: false, text: why, warning: null, error: why, launch: null, proxyError: null };
+				state.results[c.id] = { ok: false, text: why, warning: null, error: why, launch: null, proxyError: null, closed: false };
 			} finally {
 				state.running[c.id] = false;
 				renderClients();
@@ -850,7 +1267,10 @@ async function applyAllInner() {
 
 		/* 6. 启动 / 重启全部选中客户端 */
 		for (const c of selected) {
-			if (!state.results[c.id]) state.results[c.id] = { ok: null, text: '', error: null, launch: null, proxyError: null };
+			if (!state.results[c.id]) state.results[c.id] = { ok: null, text: '', error: null, launch: null, proxyError: null, closed: false };
+			/* 写入没成功就不启动：launchClient 会先强杀正在运行的客户端，配置没写成却把
+			 * 用户正在用的客户端关掉（未保存内容丢失），重启后也还是旧配置。 */
+			if (state.results[c.id].ok !== true) continue;
 			try {
 				if (!state.results[c.id].launch) {
 					const l = await window.ccb.launchClient(c.id);
@@ -900,7 +1320,7 @@ async function applyAllInner() {
  *     个别情况下界面当前模型没设上（写入器会带 warning），按提示手动选一次即可。
  * 一键配置完成后按实际结果给这些客户端醒目提示，省得用户以为「配置成功了却没效果」。
  */
-const TRAE_IDS = new Set(['trae-intl', 'trae-cn', 'traework-intl']);
+const TRAE_IDS = new Set(['trae-intl', 'trae-cn']);
 
 /** 该客户端是否要求先在客户端里登录才能写入；返回 null 表示打开即用 */
 function clientLoginReq(c) {
@@ -933,12 +1353,17 @@ function nextStepsHtml(c) {
 	if (!r.ok) {
 		if (!login) return '';
 		if (c.writer === 'qwenwork' && /桥接失败/.test(r.error || '')) {
+			/* 锚点对不上 = 客户端比 CCB 新，再让用户升级客户端没意义 */
+			const steps = /版本不兼容/.test(r.error || '')
+				? `<li>你的千问办公比当前 CCB 新：<b>升级 CCB 到最新版</b>（千问办公不用动）。</li>
+					<li>升级后重新打开本窗口，再点一次「一键配置并启动」。</li>`
+				: `<li>打开千问办公，检查更新并<b>升级到最新版</b>。</li>
+					<li>升级后重启千问办公，再回到本窗口，重新点一次「一键配置并启动」。</li>`;
 			return `<div class="as-steps fail">
 				<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 配置未完成：${esc(r.error || '未知原因')}</span></div>
 				<ol class="as-steps-list">
-					<li>打开千问办公，检查更新并<b>升级到最新版</b>。</li>
-					<li>升级后重启千问办公，再回到本窗口，重新点一次「一键配置并启动」。</li>
-					<li>若最新版仍然失败：点开「详情」查看日志，把日志内容反馈给我们排查。</li>
+					${steps}
+					<li>仍然失败：点开「详情」查看日志，把日志内容反馈给我们排查。</li>
 				</ol>
 			</div>`;
 		}
@@ -958,6 +1383,17 @@ function nextStepsHtml(c) {
 				<li>回到本窗口，重新点一次「一键配置并启动」。${c.writer === 'teleagent' ? '登录并完成账号激活后，CCB 会写入供应商、模型和首页默认模型。' : '登录后全部模型会写进账号并自动设为当前模型，不需要在模型选择器里手动切换。'}</li>
 			</ol>
 			<div class="as-steps-note">${c.writer === 'teleagent' ? 'TeleAgent 的官方配置服务要求账号已激活；未登录时 CCB 会在写入前停止。' : '自定义模型保存在客户端账号里，未登录时客户端不提供模型选择器，CCB 无法写入。'}</div>
+		</div>`;
+	}
+
+	if (c.writer === 'qoderappcn' && r.warning) {
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b> 原生模型配置已写入，客户端可用性待确认</span></div>
+			<div class="as-steps-text">${esc(r.warning)}</div>
+			<ol class="as-steps-list">
+				<li>在聊天模型选择器的 CCB 分组中选择模型并发送消息确认。</li>
+				<li>出现「当前版本暂不支持自定义模型」时，向 Qoder 支持或组织管理员确认 BYOK 权限。</li>
+			</ol>
 		</div>`;
 	}
 
@@ -1032,6 +1468,66 @@ function nextStepsHtml(c) {
 		</div>`;
 	}
 
+	if (c.writer === 'jimeng') {
+		const written = clientModelIds(c);
+		const pick = written.includes(JIMENG_PREFERRED_MODEL_ID)
+			? JIMENG_PREFERRED_MODEL_ID
+			: (written[0] || JIMENG_PREFERRED_MODEL_ID);
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：CCB 模型已写入本地模型清单，但默认模型仍是即梦官方模型</span></div>
+			<ol class="as-steps-list">
+				<li>确认 <b>即梦</b> 已登录账号（未登录时本地 agent 不启动，模型选择器里看不到自定义模型）。</li>
+				<li>在对话的模型选择器里选一次带 <b>ccb-</b> 前缀的模型（音视频素材建议用 <code>ccb-${esc(pick)}</code>，其余为文本模型）。</li>
+				<li>模型选择按对话保存，<b>每个新对话都要重新选一次</b>；官方模型和其他对话不受影响。</li>
+			</ol>
+			<div class="as-steps-note">即梦的默认模型写死在安装目录里，没有可写通道，CCB 无法替你设为默认。</div>
+		</div>`;
+	}
+
+	if (c.writer === 'perplexity') {
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：CCB 推理端点已写入，但只在 Local mode 下生效</span></div>
+			<ol class="as-steps-list">
+				<li>在 Perplexity 里进入 <b>Local mode</b>；官方搜索与问答仍走 Perplexity 自己的模型，不受影响。</li>
+				<li>若客户端提示 Local mode 不可用（订阅或 GPU 显存不足），CCB 写入的端点同样不会被调用。</li>
+				<li>端点返回多个模型时，在 <b>Settings → Advanced → Model</b> 里切换；Vision 默认关闭，需要读图时自行打开。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'kirocrew') {
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：CCB 已写入 KiroCrew 的 codex 通道配置，但需要本机装有 codex-acp 适配器</span></div>
+			<ol class="as-steps-list">
+				<li>确认已执行 <code>npm i -g @agentclientprotocol/codex-acp</code>（需要本机有 Node.js / npm）；没装的话 KiroCrew 新建会话会报 <code>codex-acp not found</code>。</li>
+				<li>重新打开 KiroCrew 后新建会话，即走 CCB 中转；它<b>不需要</b>登录 Kiro 账号。</li>
+				<li>密钥只写在 <code>~/.codex/config.toml</code> 里，不会进 KiroCrew 的配置与加密库；CCB 写入前已自动结束残留的 KiroCrew 网关进程。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'devin') {
+		return `<div class="as-steps warn">
+			<div class="as-steps-head">${ICON_WARN}<span><b>${name}</b>：CCB 已写入 Devin 的本地 ACP agent 与 Codex 供应商配置，但需要本机装有 codex-acp 适配器</span></div>
+			<ol class="as-steps-list">
+				<li>确认已执行 <code>npm i -g @agentclientprotocol/codex-acp</code>（需要本机有 Node.js / npm）；没装的话 Devin 会在首次拉起时用 <code>npx</code> 现下载。</li>
+				<li>重新打开 Devin 后<b>信任工作区</b>，在 agent 选择器里选 <b>CCB</b> 新建会话即走 CCB 中转；它<b>不需要</b>登录 Devin 账号。</li>
+				<li>配置期间自带的「Devin Local」被同名的本地 agent 顶掉（本地注册表优先），Devin Cloud 不受影响；在「详情」里点「回滚」即可恢复。</li>
+				<li>密钥只写在 <code>~/.codex/config.toml</code> 里，不进 Devin 的任何配置。</li>
+			</ol>
+		</div>`;
+	}
+
+	if (c.writer === 'loomy') {
+		return `<div class="as-steps ok">
+			<div class="as-steps-head">${ICON_OK}<span><b>${name}</b>：CCB 供应商、模型与新对话默认模型已写入</span></div>
+			<ol class="as-steps-list">
+				<li>重新打开 Loomy 后，<b>新建对话</b>会直接使用所选 CCB 模型。</li>
+				<li>已有对话保留各自原来的模型，需要时在该对话的模型选择器里切到 CCB。</li>
+			</ol>
+		</div>`;
+	}
+
 	/* 2) 写入成功，但界面默认模型没设上（未登录 / 界面取不到模型选择器） */
 	if (r.warning) {
 		const steps = login
@@ -1069,6 +1565,9 @@ function showSummary(selected) {
 		if (r.ok && r.proxyError) {
 			return `<div class="as-line fail"><b>${name}</b>：${esc(r.proxyError)}</div>`;
 		}
+		if (r.ok && launched && c.writer === 'qoderappcn' && r.warning) {
+			return `<div class="as-line warn"><b>${name}</b> 原生配置已写入并启动，模型可用性待客户端确认。</div>`;
+		}
 		if (r.ok && launched && c.writer === 'kimi') {
 			return `<div class="as-line warn"><b>${name}</b>：原生 BYOK 配置已写入；${esc(r.warning || '自定义模型入口是否开放由 Kimi 官方可用性条件决定，请确认模型菜单中实际显示 CCB 后再使用')}。</div>`;
 		}
@@ -1077,6 +1576,18 @@ function showSummary(selected) {
 		}
 		if (r.ok && launched && c.writer === 'ima') {
 			return `<div class="as-line ${r.warning ? 'warn' : 'ok'}"><b>${name}</b>：${esc(r.warning || 'CCB 模型已写入，问问ima与我的copilot的首选模型均已设置')}。</div>`;
+		}
+		if (r.ok && c.writer === 'jimeng') {
+			return `<div class="as-line warn"><b>${name}</b>：CCB 模型已写入本地模型清单${launched ? '并' + (launch.status === 'restarted' ? '自动重启' : '启动') : ''}；每个对话仍要在模型选择器里选一次 ccb- 前缀的模型。</div>`;
+		}
+		if (r.ok && c.writer === 'perplexity') {
+			return `<div class="as-line warn"><b>${name}</b>：CCB 推理端点已写入${launched ? '并' + (launch.status === 'restarted' ? '自动重启' : '启动') : ''}；仅在 Local mode 下生效。</div>`;
+		}
+		if (r.ok && c.writer === 'kirocrew') {
+			return `<div class="as-line warn"><b>${name}</b>：codex 通道与 Codex 供应商配置已写入${launched ? '并' + (launch.status === 'restarted' ? '自动重启' : '启动') : ''}；需本机已装 codex-acp 适配器。</div>`;
+		}
+		if (r.ok && c.writer === 'devin') {
+			return `<div class="as-line warn"><b>${name}</b>：本地 ACP agent 与 Codex 供应商配置已写入${launched ? '并' + (launch.status === 'restarted' ? '自动重启' : '启动') : ''}；需本机已装 codex-acp 适配器并信任工作区，配置期间 Devin Local 被顶掉。</div>`;
 		}
 		if (r.ok && launched && r.warning) {
 			return `<div class="as-line warn"><b>${name}</b>：模型已写入，但${esc(r.warning)}。可稍后在「详情」中重试。</div>`;
@@ -1088,7 +1599,8 @@ function showSummary(selected) {
 		if (r.ok) {
 			return `<div class="as-line warn"><b>${name}</b>：配置已写入，但${esc(launch.message || '启动失败')}。可稍后在「详情」中重试。</div>`;
 		}
-		return `<div class="as-line fail"><b>${name}</b>：${esc(r.error || '配置失败')}，点击「详情」查看日志。</div>`;
+		const closedHint = r.closed ? '；客户端在写入前已被自动关闭，未重新启动，请手动打开' : '';
+		return `<div class="as-line fail"><b>${name}</b>：${esc(r.error || '配置失败')}，点击「详情」查看日志${closedHint}。</div>`;
 	});
 
 	/* 后续步骤：写入完成后还需要用户回客户端补一步的（登录 / 选模型），逐客户端写明 */
@@ -1104,6 +1616,14 @@ function noKeyWarn(c) {
 	if (k) return '';
 	return `<div class="warnbox"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
 	<div>平台密钥尚未获取，正在自动获取…（也可点击「一键配置」）</div></div>`;
+}
+
+function jimengModelNote(c) {
+	if (c.writer !== 'jimeng') return '';
+	const ids = clientModelIds(c);
+	return ids.length
+		? `<div class="warnbox"><div>即梦只写 CCB 为它精选的模型，CCB 只写入：${esc(ids.join('、'))}；其余模型不会写进即梦，视频 / 图像 / 语音生成仍走即梦官方接口。</div></div>`
+		: `<div class="warnbox"><div>即梦只能写 CCB 为它精选的模型，而当前可用模型里一个都没有（需要 ${esc([...JIMENG_MODEL_IDS].join('、'))}），暂时无法配置即梦。</div></div>`;
 }
 
 function autoPanel(c) {
@@ -1130,7 +1650,7 @@ function autoPanel(c) {
 		<button class="btn danger" id="rollbackBtn" type="button">回滚</button>
 		<span class="rolldesc">写入前自动备份原文件，回滚可恢复</span>
 	</div>
-	${noKeyWarn(c)}${logHtml}`;
+	${noKeyWarn(c)}${jimengModelNote(c)}${logHtml}`;
 }
 
 const VERSION_STATUS = {
@@ -1451,7 +1971,7 @@ function renderPanel() {
 						Qoder IDE 系的聊天推理在 <b>Qoder 云端</b>执行：请求发往官方网关、用你的 Qoder 登录态鉴权，
 						模型端点由服务端按「服务商」写死（服务商为固定的厂商列表，没有可填的地址项），
 						请求体还是加密的 —— 第三方中转既接不进去，本地也改不了。<br><br>
-						<b>可正常使用的是</b>：Qoder CN 桌面版、QoderWork（国际版 / 中国版）、千问办公，
+						<b>可正常使用的是</b>：Qoder 桌面版（国际版 / CN 版）、QoderWork（国际版 / 中国版）、千问办公，
 						以及 Trae 系 / CodeBuddy / WorkBuddy / ZCode / Cursor / Codex。
 					</div>
 				</div>
@@ -1492,6 +2012,7 @@ async function applyOne(c) {
 				ok: false, text: why, warning: null, error: why,
 				launch: (state.results[c.id] || {}).launch || null,
 				proxyError: null,
+				closed: false,
 			};
 			renderClients();
 			renderPanel();
@@ -1521,6 +2042,7 @@ async function applyOne(c) {
 			ok: !!r.ok, text, warning: r.warning || null, error: r.error || null,
 			launch: r.keepRunning ? { status: 'launched', message: '已启动' } : (state.results[c.id] || {}).launch || null,
 			proxyError,
+			closed: !!r.closed,
 		};
 		renderClients();
 		renderPanel();
@@ -1619,7 +2141,7 @@ const GUIDE_STEPS = [
 		text: () =>
 			Number(state.user && state.user.credits) > 0
 				? `当前余额 <code>${fmtCredits(state.user.credits)}</code>，已就绪，直接进入下一步即可。`
-				: '全部模型按官方定价 <b>2 折</b> 计费，按 token 用量从余额扣费。余额为 0 时，先把兑换卡卡密粘到高亮区域里的输入框并点「兑换」，充值立即生效。',
+				: '各模型价格与 Codeb 保持一致，按输入 / 输出 token 实际用量从余额扣费，具体单价见账户区的模型价格表。余额为 0 时，先把兑换卡卡密粘到高亮区域里的输入框并点「兑换」，充值立即生效。',
 	},
 	{
 		target: '#clientGrid',
@@ -1754,7 +2276,7 @@ const HELP_ITEMS = [
 		q: '配置完成后，客户端里还是原来的模型 / 找不到 CCB 模型',
 		a: `<ol class="qa-steps">
 			<li>打开客户端，在<b>模型选择器</b>里选一次带 <b>CCB</b> 前缀的模型（形如 <code>CCB glm-5.3</code>）。</li>
-			<li>Trae 系（TRAE CN / Trae / TraeWork）、WorkBuddy、QoderWork、千问办公的模型保存在你的客户端账号里：先在客户端登录，再回到本窗口重新点「一键配置并启动」。</li>
+			<li>Trae 系（TRAE CN / Trae）、WorkBuddy、QoderWork、千问办公的模型保存在你的客户端账号里：先在客户端登录，再回到本窗口重新点「一键配置并启动」。</li>
 			<li>注意别选错：客户端自带模型可能与 CCB 模型同名（比如都叫 glm-5.3），只有带 <b>CCB</b> 前缀的才是走中转的。</li>
 		</ol>`,
 	},
@@ -1778,7 +2300,7 @@ const HELP_ITEMS = [
 	{
 		q: '提示余额不足 / 怎么充值，怎么计费',
 		a: `<ol class="qa-steps">
-			<li>全部模型按官方定价 <b>2 折</b> 计费，按输入 / 输出 token 用量从余额扣费。</li>
+			<li>各模型价格与 Codeb 保持一致，按输入 / 输出 token 实际用量从余额扣费，具体单价见第 1 步的模型价格表。</li>
 			<li>在第 1 步「账户余额」里粘贴兑换卡卡密，点「兑换」立即到账。</li>
 			<li>没有卡密：点「购买兑换卡」，复制淘宝链接下单后即可获得卡密。</li>
 		</ol>
@@ -1807,6 +2329,46 @@ const HELP_ITEMS = [
 		<p>只有客户端实际展示 CCB 来源时才能选择使用；未显示时，重复写入或重启无法绕过限制，需等待 Kimi 官方开放。官方模型同步还可能恢复官方默认模型。</p>`,
 	},
 	{
+		q: '即梦配置后在哪里选 CCB 模型，为什么每个对话都要选一次',
+		a: `<p>CCB 把模型写进即梦本地 agent 的模型清单（<code>~/.dreamina_agent/models.local.json</code>，条目键形如 <code>ccb-gpt-6.3-astra</code>），即梦的默认模型写死在安装目录里，CCB 改不了。</p>
+		<ol class="qa-steps">
+			<li>先确认<b>即梦已登录账号</b>：未登录时本地 agent 不启动，模型选择器里看不到自定义模型。</li>
+			<li>在对话的模型选择器里选带 <code>ccb-</code> 前缀的模型。</li>
+			<li>模型选择<b>按对话保存</b>，所以每个新对话都要重新选一次；官方模型和其他对话不受影响。</li>
+			<li>看不到 CCB 模型：完全退出即梦（含托盘）后重新打开；写入时 CCB 已自动结束残留的 <code>dreamina-pc-agent.exe</code>，它不会重读模型文件。</li>
+		</ol>`,
+	},
+	{
+		q: 'Perplexity 配置后没反应 / 找不到 CCB 模型',
+		a: `<p>CCB 写的是 Perplexity 的「自定义推理端点」（<b>Settings → Advanced → Custom inference endpoint</b>），它<b>只在 Local mode 下生效</b>；官方搜索与问答仍走 Perplexity 自己的模型。</p>
+		<ol class="qa-steps">
+			<li>在该页面确认 Base URL / API key / Model 已经填好（CCB 写入并重启后应已显示）。</li>
+			<li>客户端提示 Local mode 不可用（订阅或 GPU 显存不足）时，端点不会被调用，CCB 无法绕过这一限制。</li>
+			<li>端点返回多个模型时，在同一页的 <b>Model</b> 里切换；Vision 默认关闭，需要读图时自行打开。</li>
+		</ol>`,
+	},
+	{
+		q: 'KiroCrew 配置后新建会话报 codex-acp not found',
+		a: `<p>KiroCrew <b>没有</b>自定义模型 / 自定义端点通道（自带的引擎必须登录 Kiro 账号、走 Kiro 官方服务），CCB 走的是它内置的 <b>codex harness</b>，这需要本机另装适配器。</p>
+		<ol class="qa-steps">
+			<li>先装适配器（需要本机已有 Node.js / npm）：<code>npm i -g @agentclientprotocol/codex-acp</code>，装完重开 KiroCrew。</li>
+			<li>CCB 写了两处：<code>~/.kiro/crew/config.json</code> 的 <code>agent.acp_backend = "codex"</code> 与 <code>agent.model</code>，以及 <code>~/.codex/config.toml</code> 的 CCB 供应商与密钥。</li>
+			<li>密钥<b>只在</b> <code>~/.codex/config.toml</code> 里，不进 KiroCrew 的配置与加密库；不需要登录 Kiro 账号。</li>
+			<li>要恢复原样：在「详情」里点「回滚」，两处都会还原。</li>
+		</ol>`,
+	},
+	{
+		q: 'Devin 配置后 agent 选择器里看不到 CCB / Devin Local 没了',
+		a: `<p>Devin <b>没有</b>自定义模型 / 自定义端点通道（模型全部来自 Devin 服务端下发的目录），CCB 走的是它内置的 <b>ACP 客户端子系统</b>：往本地注册表 <code>acp\\registry.json</code> 里登记一个 agent，Devin 用它拉起 codex-acp 适配器。</p>
+		<ol class="qa-steps">
+			<li>先装适配器（需要本机已有 Node.js / npm）：<code>npm i -g @agentclientprotocol/codex-acp</code>；没装时 Devin 会用 <code>npx</code> 现下载，首次启动会慢。</li>
+			<li>本地注册表<b>只在 Devin 启动时读一次</b>：配置后必须完全退出 Devin 再打开（CCB 写入前已自动关闭并重启它）。</li>
+			<li>非 websocket 的本地 agent 只在<b>已信任的工作区</b>里才会被拉起——打开文件夹后点「信任」。</li>
+			<li>CCB 占的是 <code>devin-cli</code> 这个 id（唯一不受服务端「自定义 agent」开关限制的 id），所以配置期间自带的「Devin Local」会被顶掉，Devin Cloud 不受影响；在「详情」里点「回滚」即可恢复。</li>
+			<li>密钥<b>只在</b> <code>~/.codex/config.toml</code> 里，不进 Devin 的任何配置；这个 agent 也不需要登录 Devin 账号。</li>
+		</ol>`,
+	},
+	{
 		q: 'Codex 桌面版在开始菜单里叫「ChatGPT」，会改写我的 ChatGPT 账号吗？',
 		a: `<p>不会。CCB 只写应用根目录下的 <code>~/.codex/config.toml</code>：把默认供应商指向
 		<code>[model_providers.ccb]</code>，密钥内联在该条目里。</p>
@@ -1826,7 +2388,7 @@ const HELP_ITEMS = [
 	{
 		q: '一键配置失败，能不能手动配置？',
 		a: `<p>可以。点第 2 步右上角的「<b>手动配置教程</b>」：选择你的客户端后，会给出该客户端的手动接入步骤，服务地址和 API 密钥都能一键复制。</p>
-		<div class="qa-note">Qoder 系桌面版（Qoder CN / QoderWork）与千问办公暂不支持手动配置，弹窗里给了对应的失败排查步骤。</div>`,
+		<div class="qa-note">Qoder 系桌面版（Qoder 国际版 / Qoder CN / QoderWork）与千问办公暂不支持手动配置，弹窗里给了对应的失败排查步骤。</div>`,
 	},
 	{
 		q: '其他异常：聊天报错 / 没反应 / 很慢',
@@ -1889,6 +2451,11 @@ function bindEvents() {
 	$('#rescanBtn').addEventListener('click', rescan);
 	$('#versionScanBtn').addEventListener('click', scanClientVersions);
 
+	/* 版本闸门弹窗（遮罩点击 / 关闭按钮 / 我知道了 / Escape 均可关闭） */
+	$('#upgradeClose').addEventListener('click', closeUpgradeModal);
+	$('#upgradeOk').addEventListener('click', closeUpgradeModal);
+	$('#upgradeDim').addEventListener('click', closeUpgradeModal);
+
 	/* 检查更新 / 新版本横幅 */
 	$('#checkUpdateBtn').addEventListener('click', () => checkUpdate(true));
 	$('#verChip').addEventListener('click', () => checkUpdate(true));
@@ -1907,6 +2474,7 @@ function bindEvents() {
 	$('#guidePrev').addEventListener('click', guidePrev);
 	$('#guideSkip').addEventListener('click', () => endGuide('已跳过引导 · 需要时可点页脚「使用引导」重看'));
 	document.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && upgradeOpen()) { closeUpgradeModal(); return; }
 		if (e.key === 'Escape' && manualOpen()) { closeManual(); return; }
 		if (e.key === 'Escape' && buyCardOpen()) { closeBuyCard(); return; }
 		if (!guideOpen()) return;
@@ -2287,8 +2855,7 @@ async function init() {
 	state.cursorUpstream =
 		saved.cursorUpstream && typeof saved.cursorUpstream === 'object' ? saved.cursorUpstream : {};
 	if (Array.isArray(saved.models)) {
-		state.models = filterAvailableModels(saved.models);
-		state.models.forEach((m) => { m.selected = true; });
+		state.models = toStateModels(filterAvailableModels(saved.models));
 	}
 	ensureDefaultModel();
 

@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="CCB 桌面客户端：注册充值后一键为 Trae、TRAE CN、Qoder、QoderWork、千问办公、CodeBuddy、WorkBuddy、ima、Marvis、AutoClaw、ZCode、Kimi、Claude Code、Codex、Cursor、Cline、OpenCode、EasyClaw、TeleAgent、LobsterAI、AionClaw、即梦、Loomy、Perplexity、KiroCrew、Devin、DeepSeek Harness 等 33 款桌面客户端完成全部模型配置，无需手动填写地址或密钥。自动备份、支持回滚。" />
+<title>CCB · AI 编程助手一键配置</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<style>
+:root {
+	--bg: #ffffff;
+	--bg-soft: #f6f8fb;
+	--card: #ffffff;
+	--line: #e5e9f0;
+	--text: #17203a;
+	--muted: #5a677d;
+	--dim: #8b95a8;
+	--accent: #2f6fed;
+	--violet: #7c5cd6;
+	--green: #16a34a;
+	--amber: #b45309;
+	--mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+	background: var(--bg); color: var(--text);
+	font: 15px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+/* ---------- nav ---------- */
+nav {
+	position: sticky; top: 0; z-index: 50;
+	background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px);
+	border-bottom: 1px solid var(--line);
+}
+.navrow { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; padding-bottom: 14px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.logo {
+	width: 32px; height: 32px; border-radius: 8px; display: block; flex: none;
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6);
+	box-shadow: 0 4px 14px rgba(47, 111, 237, 0.3);
+}
+.logo svg { display: block; width: 100%; height: 100%; }
+.brand small { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 4px; }
+.navlinks { display: flex; gap: 26px; align-items: center; }
+.navlinks a { color: var(--muted); text-decoration: none; font-size: 13.5px; }
+.navlinks a:hover { color: var(--accent); }
+
+.btn {
+	display: inline-flex; align-items: center; gap: 8px;
+	border: 1px solid var(--line); background: var(--card); color: var(--text);
+	border-radius: 10px; padding: 11px 22px; font-size: 14px; font-weight: 600;
+	cursor: pointer; text-decoration: none; transition: all 0.15s;
+}
+.btn:hover { border-color: #c6d0e0; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(23, 32, 58, 0.08); }
+.btn.primary {
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6); color: #ffffff; border: none;
+	box-shadow: 0 4px 20px rgba(47, 111, 237, 0.28);
+}
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.small { padding: 8px 16px; font-size: 13px; }
+
+/* ---------- hero ---------- */
+.hero { position: relative; overflow: hidden; padding: 90px 0 70px; text-align: center; }
+.hero::before {
+	content: ""; position: absolute; inset: -40% -20% auto; height: 130%;
+	background:
+		radial-gradient(600px 300px at 30% 30%, rgba(47, 111, 237, 0.08), transparent 70%),
+		radial-gradient(600px 300px at 70% 20%, rgba(124, 92, 214, 0.06), transparent 70%);
+	pointer-events: none;
+}
+.tag {
+	display: inline-flex; align-items: center; gap: 8px;
+	border: 1px solid var(--line); border-radius: 30px; background: var(--bg-soft);
+	padding: 5px 14px; font-size: 12.5px; color: var(--muted); margin-bottom: 26px;
+}
+.tag i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15); }
+h1 { font-size: 44px; line-height: 1.25; letter-spacing: -0.5px; }
+h1 .grad {
+	background: linear-gradient(120deg, #2f6fed, #7c5cd6 60%, #9333ea);
+	-webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.sub { color: var(--muted); font-size: 16.5px; max-width: 620px; margin: 18px auto 34px; }
+.sub code { font-family: var(--mono); color: var(--accent); background: var(--bg-soft); border: 1px solid var(--line); padding: 1px 7px; border-radius: 6px; font-size: 14px; }
+.cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.cta .note { width: 100%; margin-top: 14px; font-size: 12.5px; color: var(--dim); }
+.win-flag { font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 5px; padding: 1px 7px; font-weight: 400; }
+
+.pills { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 46px; }
+.pill {
+	display: inline-flex; align-items: center; gap: 8px;
+	border: 1px solid var(--line); background: var(--card);
+	padding: 7px 15px; border-radius: 24px; font-size: 13px; color: var(--muted);
+	box-shadow: 0 1px 3px rgba(23, 32, 58, 0.04);
+}
+.pill i { width: 8px; height: 8px; border-radius: 3px; }
+.pill img { width: 17px; height: 17px; border-radius: 5px; display: block; flex: none; }
+
+/* ---------- sections ---------- */
+section.block { padding: 66px 0; }
+section.block.alt { background: var(--bg-soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.sec-head { text-align: center; margin-bottom: 44px; }
+.sec-head h2 { font-size: 28px; letter-spacing: -0.3px; }
+.sec-head p { color: var(--muted); margin-top: 10px; font-size: 14.5px; }
+
+/* steps */
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.step {
+	background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 24px;
+	position: relative; box-shadow: 0 1px 3px rgba(23, 32, 58, 0.04);
+}
+.step .no {
+	font: 700 13px var(--mono); color: #ffffff;
+	width: 28px; height: 28px; border-radius: 50%;
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6);
+	display: flex; align-items: center; justify-content: center; margin-bottom: 16px;
+}
+.step h3 { font-size: 16px; margin-bottom: 8px; }
+.step p { color: var(--muted); font-size: 13.5px; }
+
+/* clients matrix */
+.matrix { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.mcard {
+	background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 20px;
+	display: flex; flex-direction: column; gap: 9px;
+	box-shadow: 0 1px 3px rgba(23, 32, 58, 0.04);
+}
+.mtop { display: flex; align-items: center; gap: 11px; }
+.micon {
+	width: 36px; height: 36px; border-radius: 9px; flex: none;
+	display: flex; align-items: center; justify-content: center;
+	font: 700 15px var(--mono);
+	background: color-mix(in srgb, var(--a) 10%, #ffffff);
+	border: 1px solid color-mix(in srgb, var(--a) 40%, #ffffff);
+	color: var(--a);
+}
+.micon img { width: 100%; height: 100%; border-radius: 9px; display: block; object-fit: contain; }
+.mname { font-weight: 700; font-size: 14.5px; }
+.mname span { font-size: 11.5px; color: var(--muted); font-weight: 400; margin-left: 6px; }
+.mdesc { font-size: 12px; color: var(--dim); }
+.mbadges { display: flex; gap: 6px; flex-wrap: wrap; }
+.badge { font-size: 11px; padding: 2.5px 9px; border-radius: 12px; border: 1px solid var(--line); color: var(--muted); background: var(--bg-soft); }
+.badge.auto { color: var(--green); border-color: #b7e4c7; background: #f0faf3; }
+.badge.warn { color: var(--amber); border-color: #f3d9a4; background: #fdf8ef; }
+
+/* features */
+.feats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.feat { display: flex; gap: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 22px; box-shadow: 0 1px 3px rgba(23, 32, 58, 0.04); }
+.fico {
+	flex: none; width: 38px; height: 38px; border-radius: 10px;
+	background: #eff5ff; border: 1px solid #c9dcfb;
+	display: flex; align-items: center; justify-content: center; color: var(--accent);
+}
+.feat h3 { font-size: 15px; margin-bottom: 6px; }
+.feat p { color: var(--muted); font-size: 13px; }
+
+/* download */
+.dl-box {
+	background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+	padding: 42px 30px; text-align: center; box-shadow: 0 1px 3px rgba(23, 32, 58, 0.04);
+}
+.dl-box h2 { font-size: 26px; }
+.dl-box .sub { margin: 12px auto 30px; }
+.dl-meta { margin-top: 22px; font-size: 12.5px; color: var(--dim); }
+.dl-meta code { font-family: var(--mono); }
+
+/* footer */
+footer { border-top: 1px solid var(--line); padding: 30px 0 40px; }
+.foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; color: var(--dim); font-size: 13px; }
+.foot a { color: var(--muted); text-decoration: none; }
+.foot a:hover { color: var(--accent); }
+
+@media (max-width: 860px) {
+	.steps, .matrix, .feats { grid-template-columns: 1fr; }
+	h1 { font-size: 32px; }
+	.navlinks a.hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+
+<nav>
+	<div class="wrap navrow">
+		<div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 128 128"><path d="M85.9 85.9 A31 31 0 1 1 85.9 42.1" fill="none" stroke="#ffffff" stroke-width="15" stroke-linecap="round" /><path d="M56.5 50.5 L68.5 64 L56.5 77.5" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>CCB<small>一键配置 AI 编程助手</small></div>
+		<div class="navlinks">
+			<a href="/app/">登录 / 控制台</a>
+			<a href="#how" class="hide-sm">工作方式</a>
+			<a href="#clients" class="hide-sm">支持的客户端</a>
+			<a href="#download">下载</a>
+		</div>
+	</div>
+</nav>
+
+<header class="hero">
+	<div class="wrap">
+		<div class="tag"><i></i>CCB 桌面客户端 v<span id="verNo">1.0.50</span> 现已发布</div>
+		<h1>登录 · 兑换 · 一键配置<br/><span class="grad">所有 AI 编程助手，即刻可用</span></h1>
+		<p class="sub">注册账号、用兑换卡充值余额，点击「一键配置并启动」，CCB 自动为 33 款桌面客户端写入全部服务配置——自动检测已装客户端、自动写入全部模型、自动启动，打开即用。</p>
+		<div class="cta">
+			<a class="btn primary" id="dlMain" href="#download">
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h9l5 5v13H5V3zm8 1v5h5l-5-5z"/></svg>
+				下载 Windows 版<span class="win-flag">Windows 10/11</span>
+			</a>
+			<a class="btn" id="dlMacMain" href="https://ccb-mac.btluo.com">
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+				下载 macOS 版
+			</a>
+			<a class="btn" href="#how">了解工作方式</a>
+		</div>
+		<div class="pills">
+			<span class="pill"><img src="/icons/trae.png" alt="" />TRAE CN · Trae</span>
+			<span class="pill"><img src="/icons/qoder.png" alt="" />Qoder IDE · Qoder CN · QoderWork · 千问办公</span>
+			<span class="pill"><img src="/icons/codebuddy.png" alt="" />CodeBuddy · WorkBuddy · ima · Marvis</span>
+			<span class="pill"><img src="/icons/autoclaw.png" alt="" />AutoClaw · ZCode</span>
+			<span class="pill"><img src="/icons/claude-code.png" alt="" />Claude Code · Codex</span>
+			<span class="pill"><img src="/icons/cursor.png" alt="" />Cursor · Cline · OpenCode</span>
+			<span class="pill"><i style="background:#111827"></i>Kimi</span>
+			<span class="pill"><img src="/icons/easyclaw.png" alt="" />EasyClaw · TeleAgent · LobsterAI · AionClaw</span>
+			<span class="pill"><img src="/icons/jimeng.png" alt="" />即梦</span>
+			<span class="pill"><img src="/icons/loomy.png" alt="" />Loomy</span>
+			<span class="pill"><img src="/icons/perplexity.png" alt="" />Perplexity</span>
+			<span class="pill"><img src="/icons/kirocrew.png" alt="" />KiroCrew</span>
+			<span class="pill"><img src="/icons/devin.png" alt="" />Devin</span>
+			<span class="pill"><img src="/icons/dsh.png" alt="" />DeepSeek Harness</span>
+		</div>
+	</div>
+</header>
+
+<section class="block alt" id="how">
+	<div class="wrap">
+		<div class="sec-head">
+			<h2>三步完成全部配置</h2>
+			<p>全程无需填写任何地址或密钥——登录后自动获取，配置直写本机，全部模型自动写入。</p>
+		</div>
+		<div class="steps">
+			<div class="step">
+				<div class="no">1</div>
+				<h3>注册 · 充值</h3>
+				<p>注册账号并登录控制台，用兑换卡兑换余额，即刻到账。</p>
+			</div>
+			<div class="step">
+				<div class="no">2</div>
+				<h3>下载 · 登录</h3>
+				<p>下载 CCB 桌面客户端，用同一账号登录，密钥自动获取，无需手动粘贴。</p>
+			</div>
+			<div class="step">
+				<div class="no">3</div>
+				<h3>一键配置并启动</h3>
+				<p>CCB 自动检测已安装的客户端，点击「一键配置并启动」即完成全部对接。写入前自动备份，支持一键回滚。</p>
+			</div>
+		</div>
+	</div>
+</section>
+
+<section class="block" id="clients">
+	<div class="wrap">
+		<div class="sec-head">
+			<h2>支持的客户端</h2>
+			<p>全部为<b>桌面客户端</b>，每一项都支持一键写入，没有例外。CCB 自动检测已安装的客户端，一键写入服务地址、密钥与全部模型，无需手动操作。Trae 系（TRAE CN / Trae）的自定义模型由 Trae 账号托管，CCB 会自动驱动客户端自带的「添加模型」界面完成写入（需客户端已登录 Trae 账号）；ima、Marvis、TeleAgent 同样驱动客户端官方界面完成写入。卡片上标黄的只是前置条件（如客户端需已登录、或需先启动过一次完成初始化），写入过程本身仍然全自动。</p>
+		</div>
+		<div class="matrix">
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#7c3aed"><img src="/icons/trae.png" alt="" /></div><div class="mname">Trae<span>国际版</span></div></div><div class="mdesc">字节跳动 AI IDE（自动驱动官方「添加模型」）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录 Trae</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#2563eb"><img src="/icons/trae.png" alt="" /></div><div class="mname">TRAE CN</div></div><div class="mdesc">字节跳动 AI IDE 与 SOLO 智能体（3.4 起合二为一，自动驱动官方「添加模型」）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录 Trae</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#ea580c"><img src="/icons/qoder.png" alt="" /></div><div class="mname">Qoder IDE<span>国际版</span></div></div><div class="mdesc">阿里巴巴 Qoder IDE 国际版</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#dc2626"><img src="/icons/qoder.png" alt="" /></div><div class="mname">Qoder CN IDE<span>中国版</span></div></div><div class="mdesc">阿里巴巴 Qoder IDE 中国版（经 CCB 本地代理转发）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需经 CCB 启动</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#ef4444"><img src="/icons/qoder-app.png" alt="" /></div><div class="mname">Qoder CN<span>桌面版</span></div></div><div class="mdesc">阿里巴巴 Qoder 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#c2410c"><img src="/icons/qoderwork.png" alt="" /></div><div class="mname">QoderWork<span>国际版 / 中国版</span></div></div><div class="mdesc">阿里巴巴智能体工作台</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#7c3aed"><img src="/icons/qwenwork.png" alt="" /></div><div class="mname">千问办公<span>中国版</span></div></div><div class="mdesc">阿里巴巴千问办公桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#0ea5e9"><img src="/icons/codebuddy.png" alt="" /></div><div class="mname">CodeBuddy<span>中国版</span></div></div><div class="mdesc">腾讯 AI 编程 IDE</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#0284c7"><img src="/icons/workbuddy.png" alt="" /></div><div class="mname">WorkBuddy AI<span>国际版</span></div></div><div class="mdesc">腾讯 WorkBuddy 国际版</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#059669"><img src="/icons/workbuddy.png" alt="" /></div><div class="mname">WorkBuddy<span>中国版</span></div></div><div class="mdesc">腾讯 WorkBuddy 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#6c5ce7"><img src="/icons/ima.png" alt="" /></div><div class="mname">ima<span>桌面版</span></div></div><div class="mdesc">腾讯 ima 桌面端（自动驱动官方界面）</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#111111"><img src="/icons/marvis.png" alt="" /></div><div class="mname">Marvis<span>桌面版</span></div></div><div class="mdesc">腾讯 Marvis 桌面端（自动驱动官方界面）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录 Marvis</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#7c3aed"><img src="/icons/autoclaw.png" alt="" /></div><div class="mname">AutoClaw<span>OpenClaw 版</span></div></div><div class="mdesc">智谱 AutoClaw（OpenClaw 版，JSON 配置）</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#f97316"><img src="/icons/autoclaw2.png" alt="" /></div><div class="mname">AutoClaw<span>官方版 2.x</span></div></div><div class="mdesc">智谱 AutoClaw 官方 2.x（独立目录与 SQLite）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先登录并启动一次</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#0891b2"><img src="/icons/zcode.png" alt="" /></div><div class="mname">ZCode</div></div><div class="mdesc">智谱编程智能体</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#111827">K</div><div class="mname">Kimi<span>桌面版</span></div></div><div class="mdesc">月之暗面 Kimi 桌面端（写入原生 BYOK 供应商）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录 Kimi</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#d97757"><img src="/icons/claude-code.png" alt="" /></div><div class="mname">Claude Code<span>桌面版</span></div></div><div class="mdesc">Anthropic Claude Code 桌面应用</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#0f172a"><img src="/icons/codex.png" alt="" /></div><div class="mname">Codex<span>桌面版</span></div></div><div class="mdesc">OpenAI Codex 桌面应用（开始菜单显示为 ChatGPT）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">不改登录凭据</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#475569"><img src="/icons/cursor.png" alt="" /></div><div class="mname">Cursor</div></div><div class="mdesc">Anysphere AI 代码编辑器</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#6c5ce7"><img src="/icons/cline.png" alt="" /></div><div class="mname">Cline<span>桌面版</span></div></div><div class="mdesc">Cline 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#64748b"><img src="/icons/opencode.png" alt="" /></div><div class="mname">OpenCode<span>桌面版</span></div></div><div class="mdesc">OpenCode 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#ff4d24"><img src="/icons/easyclaw.png" alt="" /></div><div class="mname">EasyClaw<span>桌面版</span></div></div><div class="mdesc">灵豹智能 EasyClaw 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#2563eb"><img src="/icons/teleagent.png" alt="" /></div><div class="mname">TeleAgent<span>桌面版</span></div></div><div class="mdesc">中国电信 TeleAgent 桌面端（自动驱动官方界面）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录 TeleAgent</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#ff4d24"><img src="/icons/lobsterai.png" alt="" /></div><div class="mname">LobsterAI<span>桌面版</span></div></div><div class="mdesc">网易有道 LobsterAI 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先启动一次</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#ef5b3f"><img src="/icons/aionclaw.png" alt="" /></div><div class="mname">AionClaw<span>桌面版</span></div></div><div class="mdesc">杭州趣猿 AionClaw 桌面端</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先启动一次</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#111827"><img src="/icons/jimeng.png" alt="" /></div><div class="mname">即梦<span>桌面版</span></div></div><div class="mdesc">字节跳动即梦桌面端（写入本地 agent 的模型清单，只写 CCB 精选的 14 个对话模型）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需已登录即梦</span><span class="badge warn">每个对话选一次 ccb- 模型</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#2563eb"><img src="/icons/loomy.png" alt="" /></div><div class="mname">Loomy<span>桌面版</span></div></div><div class="mdesc">讯飞 Loomy 桌面端（写入本地自定义服务商与凭据）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先启动一次</span><span class="badge warn">已有对话保留原模型</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#20808d"><img src="/icons/perplexity.png" alt="" /></div><div class="mname">Perplexity<span>桌面版</span></div></div><div class="mdesc">Perplexity 桌面端（写入官方「自定义推理端点」设置）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">仅 Local mode 生效</span><span class="badge warn">可用性由订阅与 GPU 决定</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#8e48ff"><img src="/icons/kirocrew.png" alt="" /></div><div class="mname">KiroCrew<span>桌面版</span></div></div><div class="mdesc">KiroCrew 桌面端（走内置 codex harness，供应商与密钥写进 Codex 配置）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先装 codex-acp 适配器</span><span class="badge warn">无需登录 Kiro 账号</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#4f46e5"><img src="/icons/devin.png" alt="" /></div><div class="mname">Devin<span>桌面版</span></div></div><div class="mdesc">Devin 桌面端（写入本地 ACP 注册表的 agent 条目，供应商与密钥写进 Codex 配置）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需先装 codex-acp 适配器</span><span class="badge warn">需信任工作区</span></div></div>
+			<div class="mcard"><div class="mtop"><div class="micon" style="--a:#4d6bfe"><img src="/icons/dsh.png" alt="" /></div><div class="mname">DeepSeek Harness<span>桌面版</span></div></div><div class="mdesc">DeepSeek 官方 DeepSeek Harness 桌面端（写入客户端自己的配置层与凭据文件）</div><div class="mbadges"><span class="badge auto">全自动写入</span><span class="badge warn">需完全退出客户端（含托盘）</span><span class="badge warn">配置在启动时生效</span></div></div>
+		</div>
+	</div>
+</section>
+
+<section class="block alt">
+	<div class="wrap">
+		<div class="sec-head">
+			<h2>为安全与可逆而设计</h2>
+			<p>改配置这件事，值得一个"后悔药"。</p>
+		</div>
+		<div class="feats">
+			<div class="feat">
+				<div class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></div>
+				<div><h3>写入前自动备份</h3><p>任何配置文件在修改前都会备份为 *.bak；WorkBuddy 合并时保留其他供应商的模型，不破坏已有配置。</p></div>
+			</div>
+			<div class="feat">
+				<div class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 00-4-4H4"/></svg></div>
+				<div><h3>一键回滚</h3><p>每一步写入都有对应的回滚按钮，随时恢复配置原状；优先还原写入前的备份，没有备份时也只精确移除 CCB 写入的条目，不动你自己的配置。</p></div>
+			</div>
+			<div class="feat">
+				<div class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+				<div><h3>密钥只存本机</h3><p>API Key 仅在你选择"记住密钥"时保存于本机用户目录，用于验证的请求直连官方服务，不经过任何第三方。</p></div>
+			</div>
+			<div class="feat">
+				<div class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>
+				<div><h3>自动检测已装客户端</h3><p>启动即扫描本机安装情况，未安装的客户端也能预览配置方式，装好后再来一键写入。</p></div>
+			</div>
+		</div>
+	</div>
+</section>
+
+<section class="block" id="download">
+	<div class="wrap">
+		<div class="dl-box">
+			<h2>下载 CCB 桌面客户端</h2>
+			<p class="sub">当前版本 <b id="verBig">v1.0.44</b> · Windows 10 / 11（64 位）· macOS</p>
+			<div class="cta">
+				<a class="btn primary" id="dlBtn" href="#download">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+					下载安装版（NSIS）
+				</a>
+				<a class="btn" id="dlPortableBtn" href="#download">便携版（免安装）</a>
+				<a class="btn" id="dlMacBtn" href="https://ccb-mac.btluo.com">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+					下载 macOS 版
+				</a>
+				<a class="btn" id="dlQuarkBtn" href="https://pan.quark.cn/s/8f7064c0f0cb?pwd=BM4Z" target="_blank" rel="noopener">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 16.6A5 5 0 0018 7h-1.3A8 8 0 104 15.3"/><polyline points="8 16 12 20 16 16"/><line x1="12" y1="20" x2="12" y2="9"/></svg>
+					夸克网盘下载
+				</a>
+				<span class="note">网盘下载提取码 <code>BM4Z</code>（链接已自带，打开后自动填充）</span>
+			</div>
+			<p class="dl-meta">安装包与便携版功能一致 · 注册账号并充值后即可一键配置全部客户端</p>
+		</div>
+	</div>
+</section>
+
+<footer>
+	<div class="wrap foot">
+		<span>CCB · AI 编程助手一键配置工具</span>
+		<span><a href="https://ccb.btluo.com">ccb.btluo.com</a></span>
+	</div>
+</footer>
+
+<script>
+(async () => {
+	try {
+		const res = await fetch('/api/latest');
+		if (!res.ok) return;
+		const info = await res.json();
+		if (info.version) {
+			document.getElementById('verNo').textContent = info.version;
+			document.getElementById('verBig').textContent = 'v' + info.version;
+		}
+		if (info.downloadUrl) document.getElementById('dlBtn').href = info.downloadUrl;
+		if (info.portableUrl) document.getElementById('dlPortableBtn').href = info.portableUrl;
+		if (info.downloadUrl) document.getElementById('dlMain').href = info.downloadUrl;
+	} catch (e) {}
+})();
+</script>
+</body>
+</html>

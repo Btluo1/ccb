@@ -16,6 +16,8 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { getClient, appxInfo } = require('./clients');
+const { runningState } = require('./proc');
+const rawfs = require('./rawfs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -35,13 +37,9 @@ function tasklistHas(exeName) {
 }
 
 function isClientRunning(client) {
-	if (client.exeRequiredSibling) {
-		const pids = desktopProcessIds(client);
-		if (pids === null) return null;
-		return pids.length > 0;
-	}
-	if (client.exeNames) return client.exeNames.some(tasklistHas);
-	return false;
+	const state = clientProcessState(client);
+	if (state.status === 'unknown') return null;
+	return state.status === 'running';
 }
 
 /* 优雅关闭给 4 秒：正常响应的客户端（VS Code 分支等）都在 1~3 秒内退出，
@@ -58,7 +56,8 @@ function taskkill(args) {
 	}
 }
 
-function desktopProcessIds(client) {
+/** 按映像名查 Win32_Process（带 ExecutablePath）；查询失败返回 null */
+function processRows(client) {
 	const filter = (client.exeNames || []).map((name) => `Name='${name.replace(/'/g, "''")}'`).join(' OR ');
 	if (!filter) return [];
 	const script = `Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress`;
@@ -70,18 +69,79 @@ function desktopProcessIds(client) {
 	} catch {
 		return null;
 	}
-	if (result.status !== 0) return null;
+	if (result.error || result.status !== 0) return null;
 	if (!result.stdout || !result.stdout.trim()) return [];
 	try {
 		const rows = JSON.parse(result.stdout);
-		return (Array.isArray(rows) ? rows : [rows])
-			.filter((row) => row && row.ExecutablePath
-				&& fs.existsSync(path.join(path.dirname(row.ExecutablePath), client.exeRequiredSibling)))
-			.map((row) => Number(row.ProcessId))
-			.filter((pid) => Number.isInteger(pid) && pid > 0);
+		return Array.isArray(rows) ? rows : [rows];
 	} catch {
 		return null;
 	}
+}
+
+/** 路径是否落在指定目录内（大小写不敏感，Windows 路径语义） */
+function underDirectory(file, dir) {
+	const root = String(dir || '').replace(/[\\/]+$/, '').toLowerCase();
+	if (!root) return false;
+	const target = String(file || '').toLowerCase();
+	return target === root || target.startsWith(root + path.sep);
+}
+
+/**
+ * 进程是否属于本客户端：
+ *   exeRequiredSibling —— 同名 CLI 与桌面版并存（claude.exe），旁边必须有 Electron 的 app.asar；
+ *   appx               —— MSIX 包（Codex 主进程就叫 ChatGPT.exe，与独立 ChatGPT 桌面版同名），
+ *                         只有装在包目录里的进程才算，避免按映像名误杀同名的其它程序。
+ */
+function matchesClient(client, row) {
+	if (!row || !row.ExecutablePath) return false;
+	if (client.exeRequiredSibling) {
+		return rawfs.existsSync(path.join(path.dirname(row.ExecutablePath), client.exeRequiredSibling));
+	}
+	if (client.appx) {
+		const info = appxInfo(client.appx);
+		return !!info && underDirectory(row.ExecutablePath, info.installLocation);
+	}
+	return true;
+}
+
+/**
+ * 客户端进程状态三态：running / stopped / unknown。
+ * unknown（查询失败、路径读不到、包信息查不到却存在同名进程）时既不能当成「没在跑」
+ * 去写运行中的数据库，也不能当成「在跑」去强杀同名的其它程序——调用方必须拒绝动作。
+ */
+function clientProcessState(client) {
+	const names = client.exeNames || [];
+	if (!names.length) return { status: 'stopped', names: [] };
+	/* 先用 tasklist 快速判定：没同名进程 / 查询失败都不必再付 PowerShell 的开销 */
+	const byName = runningState(names);
+	if (byName.status !== 'running') return byName;
+	if (!client.exeRequiredSibling && !client.appx) return byName;
+
+	/* 名字命中：必须按路径确认是不是本客户端的进程（同名 CLI、独立 ChatGPT 桌面版等） */
+	const rows = processRows(client);
+	if (rows === null) return { status: 'unknown', names: [] };
+	const matched = rows.filter((row) => matchesClient(client, row));
+	if (matched.length) {
+		const matchedNames = matched.map((row) => path.basename(String(row.ExecutablePath)));
+		return { status: 'running', names: [...new Set(matchedNames)] };
+	}
+	if (!rows.length) return { status: 'stopped', names: [] };
+	if (client.appx && !client.exeRequiredSibling) {
+		const info = appxInfo(client.appx);
+		if (!info || !info.installLocation) return { status: 'unknown', names: [] };
+		if (rows.some((row) => !row || !row.ExecutablePath)) return { status: 'unknown', names: [] };
+	}
+	return { status: 'stopped', names: [] };
+}
+
+function desktopProcessIds(client) {
+	const rows = processRows(client);
+	if (rows === null) return null;
+	return rows
+		.filter((row) => matchesClient(client, row))
+		.map((row) => Number(row.ProcessId))
+		.filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
 function pidRunning(pid) {
@@ -126,12 +186,15 @@ async function waitAllExit(exeNames, waitMs) {
 
 /**
  * 关闭正在运行的客户端。
- * @returns {{ wasRunning: boolean, stopped: boolean }}
+ * @returns {{ wasRunning: boolean, stopped: boolean, unknown?: boolean }}
+ *   unknown=true 表示进程状态查不出来，此时不关闭任何进程（调用方须放弃本次动作）。
  */
 async function stopClient(client) {
-	if (client.exeRequiredSibling) return stopDesktopClient(client);
+	const state = clientProcessState(client);
+	if (state.status === 'unknown') return { wasRunning: false, stopped: false, unknown: true };
+	if (state.status === 'stopped') return { wasRunning: false, stopped: true };
+	if (client.exeRequiredSibling || client.appx) return stopDesktopClient(client);
 	const exeNames = client.exeNames || [];
-	if (!exeNames.some(tasklistHas)) return { wasRunning: false, stopped: true };
 
 	/* 托盘类应用（WorkBuddy）不能走优雅关闭：关掉主窗口只是收进托盘，而 `taskkill` 不带 /F
 	 * 会先把 daemon 子进程终止、主进程却还活着，主进程随后往已断的管道写数据直接崩
@@ -188,7 +251,7 @@ function spawnDetached(exePath, extraEnv, extraArgs) {
 async function waitProcUp(exeNames, waitMs, client = null) {
 	const names = exeNames || [];
 	if (!names.length) return false;
-	const isUp = () => client && client.exeRequiredSibling
+	const isUp = () => client && (client.exeRequiredSibling || client.appx)
 		? (desktopProcessIds(client) || []).length > 0
 		: names.some(tasklistHas);
 	const deadline = Date.now() + waitMs;
@@ -248,7 +311,13 @@ async function launchClient(clientId, detected, opts) {
 		return { status: 'failed', message: '未找到程序位置，请点击「详情」手动选择路径' };
 	}
 
-	const { wasRunning, stopped } = await stopClient(client);
+	const { wasRunning, stopped, unknown } = await stopClient(client);
+	if (unknown) {
+		return {
+			status: 'failed',
+			message: '暂时无法确认客户端进程状态，未关闭也未重启，请稍后重试',
+		};
+	}
 	if (!stopped) {
 		return {
 			status: 'failed',
@@ -284,4 +353,4 @@ async function launchClient(clientId, detected, opts) {
 	};
 }
 
-module.exports = { launchClient, isClientRunning, findLaunchExe, stopClient };
+module.exports = { launchClient, isClientRunning, findLaunchExe, stopClient, clientProcessState, underDirectory };

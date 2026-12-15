@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CCB · 登录 / 控制台</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<style>
+:root {
+	--bg: #ffffff; --bg-soft: #f6f8fb; --card: #ffffff; --line: #e5e9f0;
+	--text: #17203a; --muted: #5a677d; --dim: #8b95a8;
+	--accent: #2f6fed; --violet: #7c5cd6; --green: #16a34a; --red: #dc2626;
+	--mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+	background: var(--bg-soft); color: var(--text);
+	font: 15px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+	-webkit-font-smoothing: antialiased;
+	min-height: 100vh; display: flex; flex-direction: column;
+}
+.top { background: var(--card); border-bottom: 1px solid var(--line); }
+.toprow { max-width: 560px; margin: 0 auto; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.logo {
+	width: 32px; height: 32px; border-radius: 8px; flex: none; display: block;
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6);
+	box-shadow: 0 4px 14px rgba(47,111,237,.3);
+}
+.logo svg { display: block; width: 100%; height: 100%; }
+.brand small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.top a { color: var(--muted); text-decoration: none; font-size: 13px; }
+.top a:hover { color: var(--accent); }
+
+main { flex: 1; width: 100%; max-width: 560px; margin: 0 auto; padding: 36px 24px 48px; }
+
+/* ---------- 表单卡片 ---------- */
+.authcard {
+	background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+	padding: 30px 28px; box-shadow: 0 2px 10px rgba(23,32,58,.05);
+}
+.authcard h1 { font-size: 21px; text-align: center; }
+.authsub { color: var(--muted); font-size: 13px; text-align: center; margin: 6px 0 20px; }
+.tabs { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 22px; }
+.tabs button {
+	flex: 1; border: none; background: var(--bg-soft); color: var(--muted);
+	padding: 10px 0; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.tabs button.on { background: var(--card); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+label.field { display: block; margin-bottom: 14px; }
+label.field span { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+input {
+	width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+	padding: 11px 13px; font-size: 14.5px; color: var(--text); outline: none; transition: border-color .15s;
+}
+input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47,111,237,.12); }
+.btn {
+	display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+	border: 1px solid var(--line); background: var(--card); color: var(--text);
+	border-radius: 10px; padding: 11px 20px; font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s;
+}
+.btn:hover { border-color: #c6d0e0; }
+.btn.primary {
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6); color: #fff; border: none;
+	box-shadow: 0 4px 18px rgba(47,111,237,.28); width: 100%; padding: 13px 0; font-size: 15px;
+}
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.primary:disabled { opacity: .6; cursor: not-allowed; }
+.btn.small { padding: 7px 14px; font-size: 12.5px; }
+.status { min-height: 22px; font-size: 13px; margin-top: 14px; text-align: center; }
+.status.ok { color: var(--green); }
+.status.err { color: var(--red); }
+.hint { font-size: 12px; color: var(--dim); text-align: center; margin-top: 16px; }
+
+/* ---------- 控制台 ---------- */
+.card {
+	background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+	padding: 24px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(23,32,58,.05);
+}
+.card h2 { font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.card h2 .no {
+	width: 22px; height: 22px; border-radius: 50%; flex: none; color: #fff;
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6);
+	display: inline-flex; align-items: center; justify-content: center; font: 700 12px var(--mono);
+}
+.card .desc { color: var(--muted); font-size: 12.5px; margin: 4px 0 16px; }
+.balancerow { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.balance-value { font: 700 34px/1.2 var(--mono); }
+.balance-value.low { color: var(--red); }
+.balance-label { font-size: 12px; color: var(--muted); }
+.redeembox { display: flex; gap: 10px; flex: 1; min-width: 240px; }
+.redeembox input { flex: 1; font-family: var(--mono); }
+.pricing-box { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 14px; }
+.pricing-box summary { font-size: 13px; color: var(--accent); cursor: pointer; user-select: none; }
+.pricing-rule { font-size: 12.5px; color: var(--muted); margin: 12px 0; }
+.pricing-scroll { overflow-x: auto; }
+.pricing-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.pricing-table th, .pricing-table td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; white-space: nowrap; }
+.pricing-table th { background: var(--bg-soft); color: var(--muted); font-weight: 600; }
+.pricing-table td small { display: block; color: var(--dim); font-size: 11px; }
+.pricing-table td.ours { color: var(--green); font-family: var(--mono); }
+.console-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.welcome { font-size: 17px; font-weight: 700; }
+.welcome small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.actions .btn.danger { color: var(--red); }
+.footnote { text-align: center; color: var(--dim); font-size: 12px; padding: 0 24px 28px; }
+.footnote a { color: var(--muted); }
+#turnstileBox { display: flex; justify-content: center; margin: 4px 0 12px; min-height: 0; }
+
+/* 该页依赖 hidden 属性切换视图；作者样式会盖过浏览器默认的 [hidden]，显式兜底 */
+[hidden] { display: none !important; }
+
+/* ---------- 新手任务清单 ---------- */
+.nb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.nb-head h2 { font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.nb-count {
+	font: 700 11.5px var(--mono); color: var(--accent);
+	background: #eff5ff; border: 1px solid #c9dcfb; border-radius: 20px; padding: 1px 9px;
+}
+.nb-tools { display: flex; align-items: center; gap: 14px; }
+.linklike { background: none; border: none; color: var(--dim); font-size: 12px; cursor: pointer; padding: 0; }
+.linklike:hover { color: var(--accent); }
+.nb-bar { height: 6px; border-radius: 4px; background: var(--bg-soft); overflow: hidden; margin: 12px 0 14px; }
+.nb-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #2f6fed, #7c5cd6); transition: width .3s; }
+.nb-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.nb-item {
+	display: flex; align-items: center; gap: 11px; padding: 10px 12px;
+	border: 1px solid var(--line); border-radius: 10px; background: var(--bg-soft);
+}
+.nb-item.done { background: #f0faf3; border-color: #b7e4c7; }
+.nb-dot {
+	flex: none; width: 20px; height: 20px; border-radius: 50%; text-align: center;
+	border: 1.5px solid var(--line); background: var(--card); color: #ffffff;
+	font: 700 12px/18px var(--mono);
+}
+.nb-item.done .nb-dot { background: var(--green); border-color: var(--green); }
+.nb-text { flex: 1; display: flex; flex-direction: column; }
+.nb-text b { font-size: 13.5px; }
+.nb-text span { font-size: 12px; color: var(--muted); }
+.nb-item.done .nb-text b { color: var(--green); }
+.nb-act { flex: none; }
+.nb-act:disabled { opacity: .6; cursor: default; }
+.nb-done-tip {
+	margin-top: 14px; padding: 11px 13px; border-radius: 10px; font-size: 12.5px;
+	background: #f0faf3; border: 1px solid #b7e4c7; color: #14532d;
+}
+.flash { animation: flashRing 1.2s ease-in-out 2; }
+@keyframes flashRing {
+	0%, 100% { box-shadow: 0 0 0 0 rgba(47,111,237,0); border-color: var(--line); }
+	50% { box-shadow: 0 0 0 5px rgba(47,111,237,.28); border-color: var(--accent); }
+}
+
+/* ---------- 首次登录引导弹层 ---------- */
+.ovl {
+	position: fixed; inset: 0; z-index: 60; padding: 24px;
+	background: rgba(23,32,58,.42);
+	display: flex; align-items: center; justify-content: center;
+}
+.ovl-card {
+	width: min(480px, 100%); max-height: 100%; overflow-y: auto;
+	background: var(--card); border-radius: 16px; padding: 28px 26px 22px;
+	box-shadow: 0 20px 60px rgba(23,32,58,.28);
+}
+.ovl-card h1 { font-size: 20px; text-align: center; }
+.ovl-sub { text-align: center; color: var(--muted); font-size: 13px; margin: 8px 0 22px; }
+.ovl-steps { list-style: none; display: flex; flex-direction: column; gap: 14px; }
+.ovl-steps li { display: flex; gap: 12px; }
+.ovl-steps .no {
+	flex: none; width: 24px; height: 24px; border-radius: 50%; text-align: center;
+	color: #ffffff; background: linear-gradient(135deg, #2f6fed, #7c5cd6);
+	font: 700 12px/24px var(--mono);
+}
+.ovl-steps b { font-size: 13.5px; }
+.ovl-steps p { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.ovl-actions { display: flex; gap: 10px; margin-top: 24px; }
+.ovl-actions .btn { flex: 1; justify-content: center; width: auto; padding: 12px 0; }
+</style>
+</head>
+<body>
+
+<div class="top">
+	<div class="toprow">
+		<div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 128 128"><path d="M85.9 85.9 A31 31 0 1 1 85.9 42.1" fill="none" stroke="#ffffff" stroke-width="15" stroke-linecap="round" /><path d="M56.5 50.5 L68.5 64 L56.5 77.5" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>CCB<small>AI 编程助手一键配置</small></div>
+		<a href="/">← 返回官网</a>
+	</div>
+</div>
+
+<main>
+	<!-- ============ 未登录：登录 / 注册 ============ -->
+	<section id="viewAuth" hidden>
+		<div class="authcard">
+			<h1>CCB 账号</h1>
+			<p class="authsub">登录后即可兑换卡密、一键配置并启动你的 AI 编程客户端</p>
+			<div class="tabs">
+				<button type="button" id="tabLogin" class="on">登录</button>
+				<button type="button" id="tabRegister">注册</button>
+			</div>
+
+			<form id="authForm" novalidate>
+				<label class="field"><span>用户名</span>
+					<input id="fUser" type="text" autocomplete="username" spellcheck="false" placeholder="2-30 个字符，支持中文" />
+				</label>
+				<label class="field"><span>密码</span>
+					<input id="fPass" type="password" autocomplete="current-password" placeholder="至少 6 位" />
+				</label>
+				<label class="field" id="fPass2Row" hidden><span>确认密码</span>
+					<input id="fPass2" type="password" autocomplete="new-password" placeholder="再输入一次密码" />
+				</label>
+				<div id="turnstileBox"></div>
+				<button class="btn primary" id="authBtn" type="submit">登录</button>
+				<div class="status" id="authStatus"></div>
+			</form>
+			<p class="hint">桌面客户端已内置登录 / 注册，可直接在应用内创建账号（无需邮箱）</p>
+		</div>
+	</section>
+
+	<!-- ============ 已登录：控制台 ============ -->
+	<section id="viewConsole" hidden>
+		<div class="console-head">
+			<div class="welcome" id="welcomeName">用户<small id="welcomeSince"></small></div>
+			<button class="btn small" id="logoutBtn" type="button">退出登录</button>
+		</div>
+
+		<div class="card" id="newbieCard">
+			<div class="nb-head">
+				<h2>新手任务 <span class="nb-count" id="nbCount">0 / 4</span></h2>
+				<div class="nb-tools">
+					<button class="linklike" id="nbReplay" type="button">重看引导</button>
+					<button class="linklike" id="nbHide" type="button">收起</button>
+				</div>
+			</div>
+			<div class="nb-bar"><i id="nbBar"></i></div>
+			<ul class="nb-list" id="nbList"></ul>
+			<div class="nb-done-tip" id="nbDoneTip" hidden>全部完成 🎉 打开桌面客户端即可开始写代码；后续在客户端里随时可「重新检测 / 重新写入」。</div>
+		</div>
+
+		<div class="card">
+			<h2><span class="no">1</span>账户余额</h2>
+			<p class="desc">各模型价格与 Codeb 保持一致，按输入 / 输出 token 实际用量从余额扣费，具体单价见下方价格表。余额不足时，输入兑换卡卡密即可充值，立即生效。</p>
+			<div class="balancerow">
+				<div>
+					<div class="balance-value" id="balanceValue">$0.00</div>
+					<div class="balance-label">当前余额</div>
+				</div>
+				<div>
+					<div class="balance-value" id="todayValue" style="font-size:22px">$0.00</div>
+					<div class="balance-label">今日消费</div>
+				</div>
+				<div>
+					<div class="balance-value" id="totalValue" style="font-size:22px">$0.00</div>
+					<div class="balance-label">累计消费</div>
+				</div>
+				<div class="redeembox">
+					<input id="redeemInput" type="text" placeholder="输入兑换卡卡密" autocomplete="off" spellcheck="false" />
+					<button class="btn primary" style="width:auto;padding:11px 22px" id="redeemBtn" type="button">兑换</button>
+				</div>
+			</div>
+			<div class="status" id="redeemStatus"></div>
+
+			<details class="pricing-box" id="pricingBox">
+				<summary>计费说明与模型价格（共 <span id="pricingCnt">0</span> 个模型 · 与 Codeb 同步）</summary>
+				<p class="pricing-rule" id="pricingRule">正在同步 Codeb 价格…</p>
+				<div class="pricing-scroll">
+					<table class="pricing-table">
+						<thead><tr><th>模型 / ID</th><th>官方价 (入/出 $/1M)</th><th>Codeb 中转价 (入/出 $/1M)</th></tr></thead>
+						<tbody id="pricingRows"></tbody>
+					</table>
+				</div>
+			</details>
+		</div>
+
+		<div class="card">
+			<h2><span class="no">2</span>开始使用</h2>
+			<p class="desc">下载 CCB 桌面客户端，登录同一账号，勾选客户端后点击「一键配置并启动」即可——密钥自动配置，无需任何手动操作。</p>
+			<div class="actions">
+				<a class="btn small" id="dlClientBtn" href="/#download">下载桌面客户端</a>
+				<a class="btn small" href="/">返回官网</a>
+			</div>
+		</div>
+	</section>
+</main>
+
+<p class="footnote">CCB · <a href="/">ccb.btluo.com</a> · 密钥仅存本机，配置可随时回滚</p>
+
+<!-- 首次登录引导：只在第一次登录后弹出，关闭后不再自动出现（可用「重看引导」再次打开） -->
+<div class="ovl" id="onboardModal" hidden>
+	<div class="ovl-card">
+		<h1>欢迎使用 CCB</h1>
+		<p class="ovl-sub">三步就能用上，全程不用手填密钥</p>
+		<ol class="ovl-steps">
+			<li>
+				<span class="no">1</span>
+				<div><b>用兑换卡充值</b>
+					<p>把卡密粘进兑换框即可，立即到账。各模型价格与 Codeb 保持一致，按输入 / 输出 token 实际用量从余额扣费。</p></div>
+			</li>
+			<li>
+				<span class="no">2</span>
+				<div><b>下载桌面客户端</b>
+					<p>Windows 10/11 安装版或便携版，用同一个账号登录。</p></div>
+			</li>
+			<li>
+				<span class="no">3</span>
+				<div><b>勾选客户端 → 一键配置并启动</b>
+					<p>CCB 自动写入全部可用模型并启动客户端（运行中的会自动重启），打开就能用；配置前自动备份，随时可回滚。</p></div>
+			</li>
+		</ol>
+		<div class="ovl-actions">
+			<button class="btn" id="obSkip" type="button">先随便看看</button>
+			<button class="btn primary" id="obStart" type="button">开始设置</button>
+		</div>
+	</div>
+</div>
+
+<script>
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+
+const state = { token: localStorage.getItem('token') || null, user: null, mode: 'login', turnstileSiteKey: null, widgetId: null, latest: null };
+
+const fmtCredits = (n) => '$' + Number(n || 0).toFixed(2);
+
+function setAuthStatus(kind, msg) {
+	const el = $('#authStatus');
+	if (!kind) { el.className = 'status'; el.textContent = ''; return; }
+	el.className = 'status ' + kind;
+	el.textContent = msg;
+}
+
+async function api(path, options = {}) {
+	const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+	if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+	const res = await fetch(path, { ...options, headers });
+	let data;
+	try { data = await res.json(); } catch { data = {}; }
+	if (!res.ok && !data.error) data.error = '请求失败（HTTP ' + res.status + '）';
+	return data;
+}
+
+function turnstileToken() {
+	if (!state.turnstileSiteKey || !window.turnstile || state.widgetId === null) return undefined;
+	try { return window.turnstile.getResponse(state.widgetId) || undefined; } catch { return undefined; }
+}
+
+function turnstileReset() {
+	if (state.widgetId !== null && window.turnstile) {
+		try { window.turnstile.reset(state.widgetId); } catch {}
+	}
+}
+
+function renderConsole() {
+	$('#viewAuth').hidden = true;
+	$('#viewConsole').hidden = false;
+	$('#welcomeName').childNodes[0].textContent = state.user.username || '用户';
+	$('#welcomeSince').textContent = state.user.createdAt ? '注册于 ' + state.user.createdAt.slice(0, 10) : '';
+	const v = $('#balanceValue');
+	v.textContent = fmtCredits(state.user.credits);
+	v.classList.toggle('low', !(Number(state.user.credits) > 0));
+	const usage = state.usage || { today: 0, total: 0 };
+	$('#todayValue').textContent = fmtCredits(usage.today);
+	$('#totalValue').textContent = fmtCredits(usage.total);
+	renderTasks();
+	showOnboardModal();
+}
+
+function renderAuth() {
+	$('#viewConsole').hidden = true;
+	$('#viewAuth').hidden = false;
+}
+
+async function loadProfile(silent) {
+	if (!state.token) { renderAuth(); return; }
+	const r = await api('/api/user/profile');
+	if (r.user) {
+		state.user = r.user;
+		state.usage = r.usage || { today: 0, total: 0 };
+		renderConsole();
+	} else if (!silent) {
+		localStorage.removeItem('token');
+		state.token = null;
+		renderAuth();
+		setAuthStatus('err', r.error || '登录已过期，请重新登录');
+	}
+}
+
+/* ---------- 登录 / 注册 ---------- */
+function setMode(mode) {
+	state.mode = mode;
+	$('#tabLogin').classList.toggle('on', mode === 'login');
+	$('#tabRegister').classList.toggle('on', mode === 'register');
+	$('#fPass2Row').hidden = mode === 'login';
+	$('#authBtn').textContent = mode === 'login' ? '登录' : '注册并登录';
+	setAuthStatus('', '');
+	$('#fPass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+	turnstileReset();
+}
+
+async function submitAuth(e) {
+	e.preventDefault();
+	const username = $('#fUser').value.trim();
+	const password = $('#fPass').value;
+	const btn = $('#authBtn');
+
+	if (!username) { setAuthStatus('err', '请输入用户名'); return; }
+	if (!password) { setAuthStatus('err', '请输入密码'); return; }
+	if (state.mode === 'register' && password !== $('#fPass2').value) {
+		setAuthStatus('err', '两次输入的密码不一致'); return;
+	}
+
+	btn.disabled = true;
+	btn.textContent = state.mode === 'login' ? '正在登录…' : '正在注册…';
+	const path = state.mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+	const r = await api(path, {
+		method: 'POST',
+		body: JSON.stringify({ username, password, turnstileToken: turnstileToken() }),
+	});
+	btn.disabled = false;
+	btn.textContent = state.mode === 'login' ? '登录' : '注册并登录';
+	turnstileReset();
+
+	if (r.token && r.user) {
+		state.token = r.token;
+		localStorage.setItem('token', r.token); /* 网页控制台刷新后免重复登录 */
+		state.user = r.user;
+		renderConsole();
+	} else {
+		setAuthStatus('err', r.error || '操作失败，请重试');
+	}
+}
+
+/* ---------- 兑换 ---------- */
+async function doRedeem() {
+	const input = $('#redeemInput');
+	const code = input.value.trim();
+	const el = $('#redeemStatus');
+	if (!code) { el.className = 'status err'; el.textContent = '请输入兑换卡卡密'; return; }
+
+	const btn = $('#redeemBtn');
+	btn.disabled = true; btn.textContent = '兑换中…';
+	const r = await api('/api/user/redeem', { method: 'POST', body: JSON.stringify({ code }) });
+	btn.disabled = false; btn.textContent = '兑换';
+
+	if (!r.error) {
+		input.value = '';
+		if (typeof r.balance === 'number') {
+			state.user.credits = r.balance;
+			renderConsole();
+		} else {
+			await loadProfile(true);
+		}
+		el.className = 'status ok';
+		el.textContent = '✓ 兑换成功，获得 ' + fmtCredits(r.credits) + '，当前余额 ' + fmtCredits(state.user.credits);
+	} else {
+		el.className = 'status err';
+		el.textContent = '✕ ' + (r.error || '兑换失败，请核对卡密');
+	}
+}
+
+/* ---------- 计费说明 / 价格表 ---------- */
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+async function loadPricing() {
+	try {
+		const res = await fetch('/api/pricing');
+		const p = await res.json();
+		if (!res.ok) throw new Error(p?.error || `HTTP ${res.status}`);
+		if (!p || !Array.isArray(p.models) || !p.models.length) throw new Error('Codeb 未返回模型价格');
+		const valid = p.models.every((m) =>
+			m && typeof m.id === 'string' &&
+			['officialInput', 'officialOutput', 'input', 'output'].every((k) => Number.isFinite(m[k]) && m[k] >= 0)
+		);
+		if (!valid) throw new Error('Codeb 返回了不完整的模型价格');
+		$('#pricingRule').textContent = p.rule;
+		$('#pricingCnt').textContent = p.models.length;
+		$('#pricingRows').innerHTML = p.models.map((m) => {
+			const availability = m.available === false ? '<small>暂不可用</small>' : '';
+			return `<tr><td>${esc(m.name)}<small>${esc(m.id)}</small><small>${esc(m.vendor)}</small>${availability}</td><td>$${m.officialInput} / $${m.officialOutput}</td><td class="ours">$${m.input} / $${m.output}</td></tr>`;
+		}).join('');
+	} catch (e) {
+		$('#pricingCnt').textContent = '0';
+		$('#pricingRows').innerHTML = '';
+		$('#pricingRule').textContent = `价格加载失败：${e.message || '网络错误'}。请刷新重试，不会使用旧价目代替。`;
+	}
+}
+
+/* ---------- 登出 ---------- */
+async function doLogout() {
+	await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+	localStorage.removeItem('token');
+	state.token = null; state.user = null;
+	$('#redeemStatus').className = 'status';
+	$('#redeemStatus').textContent = '';
+	renderAuth();
+	setMode('login'); /* 回到登录页签并清空表单，避免登出后残留注册态 */
+	$('#fUser').value = '';
+	$('#fPass').value = '';
+	$('#fPass2').value = '';
+	setAuthStatus('ok', '已退出登录');
+}
+
+/* ---------- 新手任务 / 首次引导 ----------
+ * 清单四项：账号（登录即完成）、充值（余额 > 0 自动判定）、
+ * 下载客户端与完成一键配置（前者点下载即记，后者在客户端里做完后由用户确认——
+ * 网页端无法感知桌面端的写入结果，所以给一个显式的「我已配置成功」）。
+ * 状态存 localStorage，键名统一 ccb.* 前缀，避免与服务端数据混淆。
+ */
+const LS = {
+	get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+	set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+
+const TASKS = [
+	{ id: 'account', title: '创建 CCB 账号', desc: '已完成 · 你现在正用它登录', done: () => true },
+	{ id: 'recharge', title: '用兑换卡充值', desc: '余额大于 0 才能正常调用模型', done: () => Number(state.user && state.user.credits) > 0, act: '去兑换' },
+	{ id: 'download', title: '下载桌面客户端', desc: 'Windows 10/11 · 安装版或便携版，登录同一账号', done: () => LS.get('ccb.task.download') === '1', act: '去下载' },
+	{ id: 'apply', title: '完成一键配置', desc: '在客户端里勾选客户端，点「一键配置并启动」', done: () => LS.get('ccb.task.applied') === '1', act: '我已配置成功' },
+];
+
+const taskDone = (t) => { try { return !!t.done(); } catch { return false; } };
+
+function renderTasks() {
+	const list = $('#nbList');
+	if (!list) return;
+	list.innerHTML = TASKS.map((t) => {
+		const done = taskDone(t);
+		return '<li class="nb-item' + (done ? ' done' : '') + '">' +
+			'<span class="nb-dot">' + (done ? '✓' : '') + '</span>' +
+			'<div class="nb-text"><b>' + t.title + '</b><span>' + t.desc + '</span></div>' +
+			(t.act ? '<button class="btn small nb-act" data-act="' + t.id + '" type="button"' + (done ? ' disabled' : '') + '>' + (done ? '已完成' : t.act) + '</button>' : '') +
+			'</li>';
+	}).join('');
+	const n = TASKS.filter(taskDone).length;
+	$('#nbCount').textContent = n + ' / ' + TASKS.length;
+	$('#nbBar').style.width = Math.round((n / TASKS.length) * 100) + '%';
+	$('#nbDoneTip').hidden = n !== TASKS.length;
+}
+
+async function openDownload() {
+	let url = state.latest && state.latest.downloadUrl;
+	if (!url) {
+		try {
+			const res = await fetch('/api/latest');
+			state.latest = await res.json();
+			url = state.latest.downloadUrl;
+		} catch {}
+	}
+	window.open(url || '/#download', '_blank');
+}
+
+async function runTaskAct(id) {
+	if (id === 'recharge') {
+		const input = $('#redeemInput');
+		input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		input.focus();
+		input.classList.add('flash');
+		setTimeout(() => input.classList.remove('flash'), 2600);
+		return;
+	}
+	if (id === 'download') {
+		LS.set('ccb.task.download', '1');
+		renderTasks();
+		await openDownload();
+		return;
+	}
+	if (id === 'apply') {
+		LS.set('ccb.task.applied', '1');
+		renderTasks();
+		if (!(Number(state.user && state.user.credits) > 0)) {
+			const el = $('#redeemStatus');
+			el.className = 'status err';
+			el.textContent = '提示：当前余额为 0，建议先用兑换卡充值，否则客户端调用模型会被拒绝';
+		}
+		return;
+	}
+}
+
+function showOnboardModal(force) {
+	if (!force && LS.get('ccb.onboarded') === '1') return;
+	$('#onboardModal').hidden = false;
+}
+
+function closeOnboardModal() {
+	$('#onboardModal').hidden = true;
+	LS.set('ccb.onboarded', '1');
+}
+
+function applyNewbieVisibility() {
+	$('#newbieCard').hidden = LS.get('ccb.newbie.hidden') === '1';
+}
+
+/* ---------- 初始化 ---------- */
+function bindEvents() {
+	$('#tabLogin').addEventListener('click', () => setMode('login'));
+	$('#tabRegister').addEventListener('click', () => setMode('register'));
+	$('#authForm').addEventListener('submit', submitAuth);
+	$('#redeemBtn').addEventListener('click', doRedeem);
+	$('#redeemInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doRedeem(); });
+	$('#logoutBtn').addEventListener('click', doLogout);
+
+	/* 新手引导 / 任务清单 */
+	$('#obStart').addEventListener('click', () => {
+		closeOnboardModal();
+		$('#newbieCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+	});
+	$('#obSkip').addEventListener('click', closeOnboardModal);
+	$('#nbReplay').addEventListener('click', () => showOnboardModal(true));
+	$('#nbHide').addEventListener('click', () => {
+		LS.set('ccb.newbie.hidden', '1');
+		applyNewbieVisibility();
+	});
+	$('#nbList').addEventListener('click', (e) => {
+		const btn = e.target.closest('[data-act]');
+		if (btn) runTaskAct(btn.dataset.act);
+	});
+	/* 「开始使用」卡片里的下载入口同样记为已完成（不阻止跳转） */
+	$('#dlClientBtn').addEventListener('click', () => {
+		LS.set('ccb.task.download', '1');
+		renderTasks();
+	});
+}
+
+async function initTurnstile() {
+	try {
+		const res = await fetch('/api/config');
+		const cfg = await res.json();
+		state.turnstileSiteKey = cfg.turnstileSiteKey || null;
+	} catch {}
+	if (!state.turnstileSiteKey) return;
+
+	await new Promise((resolve) => {
+		const s = document.createElement('script');
+		s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__tsReady';
+		s.async = true; s.defer = true;
+		window.__tsReady = resolve;
+		document.head.appendChild(s);
+		setTimeout(resolve, 5000); /* 加载失败也不阻塞登录 */
+	});
+	try {
+		state.widgetId = window.turnstile.render('#turnstileBox', {
+			sitekey: state.turnstileSiteKey,
+			theme: 'light',
+			size: 'flexible',
+		});
+	} catch { state.widgetId = null; }
+}
+
+async function init() {
+	bindEvents();
+	setMode(location.hash === '#register' ? 'register' : 'login');
+	loadPricing();
+	applyNewbieVisibility();
+	if (state.token) {
+		await loadProfile(false);
+	} else {
+		renderAuth();
+	}
+	initTurnstile();
+}
+
+init();
+</script>
+</body>
+</html>

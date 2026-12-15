@@ -1,0 +1,26 @@
+// 本文件由 Cloudflare API 返回的线上部署配置（_api/ccb-settings.json）重建，不是原始文件。
+// 密钥（secret_text）的值无法从 API 读取，部署前需用 `wrangler secret put` 重新设置：
+//   ADMIN_KEY  AUTH_SECRET  CF_ACCOUNT_ID  CF_ANALYTICS_TOKEN  KEY_ENCRYPTION_SECRET
+{
+	"name": "ccb",
+	"main": "src/index.js",
+	"compatibility_date": "2026-09-21",
+	"compatibility_flags": ["global_fetch_strictly_public"],
+	"usage_model": "standard",
+	"assets": {
+		"directory": "./public"
+	},
+	"vars": {
+		"ANTHROPIC_BASE_URL": "https://code.btluo.com",
+		"API_BASE_URL": "https://code.btluo.com/v1"
+	},
+	"kv_namespaces": [
+		{ "binding": "CACHE", "id": "883d28523ff244e4b5999de0f1f06aee" }
+	],
+	"d1_databases": [
+		{ "binding": "DB", "database_id": "adaa61de-afeb-4c61-a527-ed1a0b4a8117" }
+	],
+	"r2_buckets": [
+		{ "binding": "DOWNLOADS", "bucket_name": "ccb-downloads" }
+	]
+}

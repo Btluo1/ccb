@@ -37,31 +37,47 @@ function parseTasklistNames(stdout) {
  * 候选名可能互为大小写变体（如 `Trae CN.exe` / `TRAE CN.exe`），会被同一个进程同时命中。
  * 因此这里解析 tasklist 输出中的真实进程名并去重，避免把 1 个进程报成 3 个。
  */
-function runningAmong(exeNames) {
+/** 查单个映像名，返回 tasklist 原始输出；查询本身失败（超时 / 非 0 / 抛错）返回 null */
+function queryTasklist(name) {
+	try {
+		const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], {
+			encoding: 'utf8',
+			/* 超时 8s→4s：主进程同步调用，超时即 UI 冻结；tasklist 正常 <500ms */
+			timeout: 4000,
+			windowsHide: true,
+		});
+		if (r.error || r.status !== 0 || !r.stdout) return null;
+		return r.stdout;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * 进程状态三态：running（确认在跑）/ stopped（确认没跑）/ unknown（查询失败）。
+ *
+ * unknown 必须由调用方拒绝写入：把「查不到」当成「没在跑」，会在客户端仍持有
+ * SQLite 时直接写库，客户端退出时用内存状态回写覆盖我们的修改，并发写还有损坏风险。
+ * @param {(name: string) => string|null} [query] 仅测试注入用
+ */
+function runningState(exeNames, query = queryTasklist) {
 	const found = new Set();
+	let unknown = false;
 	for (const raw of exeNames || []) {
-		const name = normalize(raw);
-		let out = '';
-		try {
-			const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], {
-				encoding: 'utf8',
-				/* 超时 8s→4s：主进程同步调用，超时即 UI 冻结；tasklist 正常 <500ms */
-				timeout: 4000,
-				windowsHide: true,
-			});
-			if (r.status !== 0 || !r.stdout) continue;
-			out = r.stdout;
-		} catch {
+		const out = query(normalize(raw));
+		if (out === null) {
+			unknown = true;
 			continue;
 		}
 		for (const n of parseTasklistNames(out)) found.add(n);
 	}
-	return [...found];
+	if (found.size) return { status: 'running', names: [...found] };
+	return { status: unknown ? 'unknown' : 'stopped', names: [] };
 }
 
-/** 单个可执行文件是否在运行 */
+/** 单个可执行文件是否在运行（查询失败按「未确认在跑」处理，不误报在跑） */
 function isRunning(exeName) {
-	return runningAmong([exeName]).length > 0;
+	return runningState([exeName]).status === 'running';
 }
 
-module.exports = { isRunning, runningAmong, parseTasklistNames };
+module.exports = { isRunning, runningState, parseTasklistNames };

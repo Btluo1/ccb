@@ -393,6 +393,7 @@ async function withSession(client, detected, log, fn) {
 	const exe = findLaunchExe(client, detected);
 	if (!exe) throw new Error('未找到程序位置，请点击「详情」手动选择路径');
 	const stopped = await stopClient(client);
+	if (stopped.unknown) throw new Error('暂时无法确认 Marvis 进程状态，未关闭客户端，请稍后重试');
 	if (!stopped.stopped) throw new Error('请先完全退出 Marvis 后重试');
 	log(stopped.wasRunning ? '已关闭正在运行的 Marvis，准备安全写入' : '正在启动 Marvis 并等待本机 Gateway');
 	return fn(await createPipeSession(exe));

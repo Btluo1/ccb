@@ -156,12 +156,16 @@ const XGUARD_MARK = '/*__CCB_QW_XGUARD_B:';
 const XGUARD_END = '/*__CCB_QW_XGUARD_E__*/';
 const XGUARD_RE = /\/\*__CCB_QW_XGUARD_B:(\[[\w$,]+\]|cn)__\*\/[\s\S]*?\/\*__CCB_QW_XGUARD_E__\*\//g;
 const XLSYNC_RE = /Xme\(\{key:this\.getDefaultModel\(\)\.key,uid:(\w+),scene:(\w+)\}\)\.catch\(\(\)=>\{\}\)/g;
-/* CN worker（qoder-cn-agent-sdk）的默认模型回写是独立函数 l$A（writeDefaultModelCache），
- * 不是 QoderWork 的 Xme call-site。用 "[defaultModelCache] Failed to write cache:" 作锚点
- * 定位函数，注入「缓存现值为 ccb/ 前缀则跳过回写」的守卫。函数体内已引用 w5e（fs）与
- * vqr（.models/default 路径），守卫可直接复用。 */
+/* CN worker（qoder-cn-agent-sdk）与 QoderWork CN 0.9.18+ 的默认模型回写是独立函数
+ * （writeDefaultModelCache），不是 QoderWork 旧版的 Xme call-site。用
+ * "[defaultModelCache] Failed to write cache:" 作锚点定位函数，注入「缓存现值为 ccb/
+ * 前缀则跳过回写」的守卫。fs 与 .models/default 路径函数的混淆名随版本变化
+ * （Qoder CN：w5e/vqr；QoderWork CN 0.9.18：gHe/NZi），必须从函数体形状提取：
+ * 写死会让守卫抛 ReferenceError/TypeError 并被自身 catch{} 吞掉 → 回写保护静默失效，
+ * 目录同步把 .models/default 踩回平台默认（实测 0.9.18 的 key 被写成 qfmodel）。 */
 const XL_CN_ANCHOR = '[defaultModelCache] Failed to write cache:';
 const XL_CN_FN_RE = /async function ([\w$]+)\(A\)\{let e=\{key:A\.key,uid:A\.uid,scene:A\.scene,updatedAt:Date\.now\(\)\}/;
+const XL_CN_BODY_RE = /,t=([\w$]+)\(\),i=[\w$]+\.dirname\(t\);try\{([\w$]+)\.mkdirSync\(/;
 const CCB_MODEL_PREFIX = 'ccb/';
 
 /* worker runtime 在 app 根目录下的相对路径（app.asar.unpacked 内，可直接写）。
@@ -473,7 +477,14 @@ function extractXlPatch(src) {
 	const fnName = fnMatch[1];
 	const fnStart = fnMatch.index;
 	const fnLen = fnMatch[0].length;
-	return { ok: true, type: 'cn', fnName, start: fnStart, len: fnLen };
+	/* 守卫要读 .models/default：fs 与路径函数名从写回函数体提取；提取不到宁可返回
+	 * 不兼容（调用方记醒目警告、不注入），也不注入引用未知标识符的守卫——那种守卫
+	 * 会被自身 catch{} 吞掉，等于回写保护静默失效。 */
+	const bm = XL_CN_BODY_RE.exec(src.slice(fnStart, fnStart + 600));
+	if (!bm) {
+		return { ok: false, reason: '找到 defaultModelCache 锚点但函数体形状不匹配（无法提取 fs / .models/default 路径标识符）' };
+	}
+	return { ok: true, type: 'cn', fnName, start: fnStart, len: fnLen, pathFn: bm[1], fsVar: bm[2] };
 }
 
 /** 原始回写（剥离时还原用） */
@@ -488,8 +499,8 @@ function xlOriginalCall(p) {
 function xlSpanSource(p) {
 	if (p.type === 'cn') {
 		/* 注入到函数体开头：读 .models/default，现值为 ccb/ 前缀则 return 跳过回写。
-		 * w5e 是 fs、vqr() 返回 .models/default 路径——函数体内已引用两者，可直接复用。 */
-		const guard = 'try{let _c=JSON.parse(w5e.readFileSync(vqr(),"utf-8"));if(_c&&typeof _c.key==="string"&&_c.key.indexOf("' + CCB_MODEL_PREFIX + '")===0)return}catch{}';
+		 * fs 与路径函数名取自写回函数体（extractXlPatch 提取），随版本混淆自适应。 */
+		const guard = `try{let _c=JSON.parse(${p.fsVar}.readFileSync(${p.pathFn}(),"utf-8"));if(_c&&typeof _c.key==="string"&&_c.key.indexOf("${CCB_MODEL_PREFIX}")===0)return}catch{}`;
 		return XGUARD_MARK + 'cn__*/' + guard + XGUARD_END;
 	}
 	const cacheFn = p.cacheFn || 'opA';
@@ -836,7 +847,7 @@ function patchQoderWorkRuntime(file, log) {
 			}
 			out = xo;
 		} else {
-			log('新版 runtime 已移除默认模型回写缓存，跳过回写保护补丁。');
+			log(`新版 runtime 未匹配到默认模型回写缓存（${xp.reason}），跳过回写保护补丁。`);
 		}
 	} else {
 		/* 旧版（≤1.0.45 gRPC openCall）：原链路，锚点缺失仍 fail-fast */

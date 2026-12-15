@@ -137,7 +137,7 @@ function makeCcb(overrides = {}) {
 					(async () => ({ key: { apiKey: 'sk-ccb-testkey' }, baseUrl: 'https://code.btluo.com/v1' })),
 				redeem: async () => ({}),
 			},
-			detectClients: async () => [CLIENT],
+			detectClients: async () => overrides.clients || [CLIENT],
 			applyConfig: async (id, cfg) => {
 				calls.applyConfig.push({ id, cfg });
 				if (overrides.applyConfig) return overrides.applyConfig(id, cfg);
@@ -309,7 +309,7 @@ describe('一键配置：模型列表拉取失败退回本地缓存', () => {
 		await waitFor(() => dom.toasts.some((t) => t.includes('本地缓存的模型列表')));
 		dom.window.close();
 	});
-	it('verifyKey 回退结果也只写入白名单模型', async () => {
+	it('verifyKey 回退只写本地缓存里中转站仍提供的模型', async () => {
 		const dom = await mount({
 			models: async () => ({ models: [] }),
 			verifyKey: async () => ({ ok: true, models: ['codeb-auto', 'glm-5.3', 'future-codeb-model'] }),
@@ -318,6 +318,46 @@ describe('一键配置：模型列表拉取失败退回本地缓存', () => {
 		await waitFor(() => dom.window.document.querySelector('#allSummary').style.display !== 'none');
 		expect(dom.calls.applyConfig.length).toBe(1);
 		expect(dom.calls.applyConfig[0].cfg.models).toEqual(['glm-5.3']);
+		dom.window.close();
+	});
+});
+
+describe('一键配置：只写对话（文本）模型', () => {
+	it('图像 / 视频 / 音频模型留在目录里，不写进客户端', async () => {
+		const dom = await mount({
+			models: async () => ({
+				models: [
+					{ id: 'glm-5.3' },
+					{ id: 'kling-image-v4', modality: 'image' },
+					{ id: 'MiniMax-H3', modality: 'video' },
+					{ id: 'speech-2.8-hd', modality: 'audio' },
+					{ id: 'text-embedding-3-small', modality: 'embedding' },
+				],
+			}),
+		});
+		await clickApplyAll(dom);
+		await waitFor(() => dom.window.document.querySelector('#allSummary').style.display !== 'none');
+		expect(dom.calls.applyConfig.length).toBe(1);
+		expect(dom.calls.applyConfig[0].cfg.models).toEqual(['glm-5.3']);
+		dom.window.close();
+	});
+
+	it('TeleAgent 超过 50 个模型时截断，默认模型排在最前', async () => {
+		/* 用纯字母后缀保证每个 id 自成一个系列（否则同系列只留最新型号） */
+		const ids = Array.from(
+			{ length: 60 },
+			(_, i) => `mdl-${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`
+		);
+		const dom = await mount({
+			clients: [{ ...CLIENT, id: 'teleagent', name: 'TeleAgent', writer: 'teleagent' }],
+			models: async () => ({ models: ids.map((id) => ({ id })) }),
+		});
+		await clickApplyAll(dom);
+		await waitFor(() => dom.window.document.querySelector('#allSummary').style.display !== 'none');
+		expect(dom.calls.applyConfig.length).toBe(1);
+		const written = dom.calls.applyConfig[0].cfg.models;
+		expect(written).toHaveLength(50);
+		expect(written[0]).toBe(ids[0]);
 		dom.window.close();
 	});
 });

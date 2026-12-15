@@ -18,7 +18,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
  *     → POST /v1/chat/completions（真实发起一次对话；Codex 桌面版按新版 core 走 Responses API → /v1/responses）
  *     → 断言鉴权、模型、回复全部正确
  *
- * 覆盖全部 16 个文件型/策略型写入器（traeui / marvis / teleagent / ima 系除外：它们必须驱动真实客户端
+ * 覆盖全部 23 个文件型/策略型写入器（traeui / marvis / teleagent / ima 系除外：它们必须驱动真实客户端
  * 及其官方界面或本机服务，且要求客户端账号已登录，无法离线自动化——可离线部分分别由专测覆盖）。
  * qoder 写入器（Qoder IDE 国际版/中国版）此前没有任何端到端覆盖，在此一并补齐。
  */
@@ -27,7 +27,13 @@ const require = createRequire(import.meta.url);
 const writers = require('../electron/lib/writers');
 const { applyConfig, setKimiSafeStorage, setAutoClaw2SafeStorage } = writers;
 const { CLIENTS } = require('../electron/lib/clients');
+const { setAgentStopper, JIMENG_PREFERRED_MODEL_ID } = require('../electron/lib/jimengwriter');
+const { setLoomyCrypto, readSecret: readLoomySecret, PROVIDER_ID: LOOMY_PROVIDER_ID } = require('../electron/lib/loomywriter');
+const { setAgentStopper: setPerplexityAgentStopper } = require('../electron/lib/perplexitywriter');
+const { setGatewayStopper: setKiroCrewGatewayStopper } = require('../electron/lib/kirocrewwriter');
+const { setAgentResolver: setDevinAgentResolver, AGENT_ID: DEVIN_AGENT_ID, AGENT_NAME: DEVIN_AGENT_NAME } = require('../electron/lib/devinwriter');
 const { parse: parseJsonc } = require('jsonc-parser');
+const yaml = require('js-yaml');
 const vscdb = require('../electron/lib/vscdb');
 const claudeproxy = require('../electron/lib/claudeproxy');
 
@@ -69,6 +75,8 @@ const REPLY = '你好，这是 CCB 对话链路测试回复。';
 let server;
 let port;
 let relayRequests = [];
+/* mock 中转站的模型目录：每个用例按自己的 cfg 设定（即梦只写精选清单里的模型，目录随之变化） */
+let relayModels = ['glm-5.3', 'kimi-k2'];
 
 function startRelay() {
 	return new Promise((resolve) => {
@@ -89,7 +97,7 @@ function startRelay() {
 					res.end(JSON.stringify(payload));
 				};
 				if (req.method === 'GET' && req.url === '/v1/models') {
-					send(200, { data: [{ id: 'glm-5.3' }, { id: 'kimi-k2' }] });
+					send(200, { data: relayModels.map((id) => ({ id })) });
 				} else if (req.method === 'POST' && req.url === '/v1/chat/completions') {
 					send(200, {
 						id: 'chatcmpl-ccb-e2e',
@@ -183,6 +191,29 @@ const REAL_FILES = [
 	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'LobsterAI', 'lobsterai.sqlite.ccb.bak'),
 	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite'),
 	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'AionClaw', 'aionclaw.sqlite.ccb.bak'),
+	/* 即梦：写入器默认落在真实运行目录，用例里必须走 jimengModelsFile 覆盖 */
+	path.join(os.homedir(), '.dreamina_agent', 'models.local.json'),
+	path.join(os.homedir(), '.dreamina_agent', 'models.local.json.bak'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'dreamina-desktop', 'agent-home', 'models.local.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'dreamina-desktop', 'agent-home', 'models.local.json.bak'),
+	/* Loomy：写入器默认落在 ~/.loomy，用例里必须走 homeDir 覆盖 */
+	path.join(os.homedir(), '.loomy', 'config.json'),
+	path.join(os.homedir(), '.loomy', 'config.json.bak'),
+	path.join(os.homedir(), '.loomy', 'config.last-good.json'),
+	path.join(os.homedir(), '.loomy', 'secrets', 'provider-custom-ccb.enc'),
+	path.join(os.homedir(), '.loomy', 'secrets', 'provider-custom-ccb.enc.bak'),
+	/* Perplexity：写入器默认落在 ~/.perplexity/profiles/<profile>/，用例里必须走 perplexitySettingsFile 覆盖 */
+	path.join(os.homedir(), '.perplexity', 'profiles', 'default', 'runtime-app-settings.json'),
+	path.join(os.homedir(), '.perplexity', 'profiles', 'default', 'runtime-app-settings.json.bak'),
+	/* KiroCrew：写入器默认落在 ~/.kiro/crew/config.json，用例里必须走 kirocrewConfigFile 覆盖 */
+	path.join(os.homedir(), '.kiro', 'crew', 'config.json'),
+	path.join(os.homedir(), '.kiro', 'crew', 'config.json.bak'),
+	path.join(os.homedir(), '.ccb', 'kirocrew-codex-apply.json'),
+	/* Devin：本地 ACP 注册表落在 %APPDATA%\Code\User\acp\（当前构建 product.json 无 edition），
+	 * 用例里必须走 devinRegistryFile 覆盖；Codex 侧走 codexHomeDir / codexApplyFile 覆盖 */
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Code', 'User', 'acp', 'registry.json'),
+	path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Code', 'User', 'acp', 'registry.json.bak'),
+	path.join(os.homedir(), '.ccb', 'devin-codex-apply.json'),
 ];
 
 function realSnapshot() {
@@ -269,6 +300,17 @@ function kimiEnvelope(value) {
 		data: fakeKimiStorage.encryptString(JSON.stringify(value)).toString('base64'),
 	};
 }
+
+/* Loomy 的凭据用客户端自己 userData 的 os_crypt 密钥加密（真实 DPAPI 往返由
+ * loomywriter.test.js 的 win32 用例覆盖），端到端里换成可逆假密文 */
+const fakeLoomyCodec = () => ({
+	encryptString: (value) => Buffer.from(`fake-loomy:${String(value)}`, 'utf8'),
+	decryptString: (data) => {
+		const text = Buffer.from(data).toString('utf8');
+		if (!text.startsWith('fake-loomy:')) throw new Error('invalid fake Loomy ciphertext');
+		return text.slice('fake-loomy:'.length);
+	},
+});
 
 /* 按客户端读取配置的方式读回凭据：endpoint（完整对话端点）+ apiKey + 默认模型 */
 const READERS = {
@@ -471,6 +513,114 @@ const READERS = {
 			model: pick('model'),
 		};
 	},
+	/* 即梦：本地 agent 的可编辑模型清单，键为 ccb-<模型名>，请求体里的 model 取 config.model_name。
+	 * 条目不能带 transport（带了就走 modelhub 或整轮发不出请求，见 jimengwriter.js）；
+	 * 用例只写首推模型，所以这里读的是它的条目。 */
+	jimeng: () => {
+		const data = JSON.parse(fs.readFileSync(path.join(TMP, 'jimeng', 'models.local.json'), 'utf8'));
+		const entry = data.models[`ccb-${JIMENG_PREFERRED_MODEL_ID}`];
+		expect(entry.kind).toBe('openai');
+		expect(entry.config.transport).toBeUndefined();
+		return {
+			endpoint: entry.config.base_url + '/chat/completions',
+			apiKey: entry.config.api_key,
+			model: entry.config.model_name,
+		};
+	},
+	/* Loomy：~/.loomy/config.json 的自定义服务商 + 两个选择字段（新对话取 lastChatModelSelection），
+	 * 密钥在 ~/.loomy/secrets/<credentialRef>.enc（客户端自己 userData 的 os_crypt 密文）。 */
+	loomy: () => {
+		const root = path.join(TMP, 'loomy');
+		const config = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
+		const provider = config.modelProviders.find((p) => p.id === LOOMY_PROVIDER_ID);
+		expect(provider).toMatchObject({ name: 'CCB', protocol: 'openai-chat', credentialRef: LOOMY_PROVIDER_ID });
+		expect(config.modelProviders.some((p) => p.id === 'provider-custom-user')).toBe(true);
+		const selection = { providerId: LOOMY_PROVIDER_ID, modelId: 'glm-5.3' };
+		expect(config.defaults.modelSelection).toEqual(selection);
+		expect(config.defaults.lastChatModelSelection).toEqual(selection);
+		return {
+			endpoint: provider.baseUrl + '/chat/completions',
+			apiKey: readLoomySecret(root),
+			model: config.defaults.lastChatModelSelection.modelId,
+		};
+	},
+	/* Perplexity：appserver 的 runtime-app-settings.json（扁平对象，四个 inference_* 键），
+	 * 客户端按 Base URL + Bearer key 发标准 chat/completions。 */
+	perplexity: () => {
+		const data = JSON.parse(fs.readFileSync(path.join(TMP, 'perplexity', 'runtime-app-settings.json'), 'utf8'));
+		expect(data.notifications_enabled).toBe(true);
+		expect(data.inference_vision_enabled).toBe(false);
+		return {
+			endpoint: data.inference_base_url + '/chat/completions',
+			apiKey: data.inference_api_key,
+			model: data.inference_model,
+		};
+	},
+	/* KiroCrew：网关配置 ~/.kiro/crew/config.json 只负责选 harness 与模型 id（agent.acp_backend =
+	 * "codex"、agent.model），供应商与密钥完全由 codex-acp 适配器读的 ~/.codex/config.toml 决定，
+	 * 所以凭据从 Codex 那份配置里读，对话协议与 Codex 桌面版一致（Responses API）。 */
+	kirocrew: () => {
+		const crew = JSON.parse(fs.readFileSync(path.join(TMP, 'kirocrew', 'config.json'), 'utf8'));
+		expect(crew.agent.acp_backend).toBe('codex');
+		expect(crew.agent.model).toBe('glm-5.3');
+		expect(crew.agent.timeout).toBe(2);
+		expect(crew.ui.themeAccent).toBe('#8e48ff');
+
+		const text = fs.readFileSync(path.join(TMP, 'codex', 'config.toml'), 'utf8');
+		const pick = (key) => {
+			const m = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm').exec(text);
+			return m && m[1];
+		};
+		expect(text).toMatch(/^\s*model_provider\s*=\s*"ccb"\s*$/m);
+		expect(text).toMatch(/^\s*wire_api\s*=\s*"responses"\s*$/m);
+		return {
+			endpoint: pick('base_url') + '/responses',
+			apiKey: pick('experimental_bearer_token'),
+			model: pick('model'),
+		};
+	},
+	/* Devin：本地 ACP 注册表只负责「拉起哪个 agent」（id 必须是免服务端开关的 devin-cli，
+	 * 条目不能带 cognition.ai/bundled，否则会被强制换成内置 devin.exe 并要求登录 Devin 账号），
+	 * 供应商 / 密钥 / 模型目录完全由 codex-acp 适配器读的 ~/.codex/config.toml 决定。 */
+	devin: () => {
+		const registry = parseJsonc(fs.readFileSync(path.join(TMP, 'devin', 'registry.json'), 'utf8'));
+		const mine = registry.agents.filter((a) => a.id === DEVIN_AGENT_ID);
+		expect(mine).toHaveLength(1);
+		expect(mine[0].name).toBe(DEVIN_AGENT_NAME);
+		expect(mine[0]['cognition.ai/bundled']).toBeUndefined();
+		expect(mine[0].distribution.npx.package).toBe('@agentclientprotocol/codex-acp');
+		expect(registry.agents.some((a) => a.id === 'my-agent')).toBe(true);
+
+		const text = fs.readFileSync(path.join(TMP, 'codex', 'config.toml'), 'utf8');
+		const pick = (key) => {
+			const m = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm').exec(text);
+			return m && m[1];
+		};
+		expect(text).toMatch(/^\s*model_provider\s*=\s*"ccb"\s*$/m);
+		expect(text).toMatch(/^\s*wire_api\s*=\s*"responses"\s*$/m);
+		return {
+			endpoint: pick('base_url') + '/responses',
+			apiKey: pick('experimental_bearer_token'),
+			model: pick('model'),
+		};
+	},
+	/* DeepSeek Harness：路由与默认模型在 profile patch 的 CCB 配置块里，密钥在 .credentials.yaml 的 refs。
+	 * 客户端按条目的 apiKeyEnv 取 refs[名字]，请求走 OpenAI SDK（baseURL + /chat/completions）。 */
+	dsh: () => {
+		const patches = yaml.load(fs.readFileSync(path.join(TMP, 'dsh', 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8'));
+		const row = patches.flatMap((patch) => patch.insert || []).find((entry) => entry.id === 'llm-pi-ai-ccb');
+		expect(row.name).toBe('@deepseek-ai/dsh-llm-pi-ai/provider');
+		expect(row.config.compat).toEqual({ supportsStore: false, maxTokensField: 'max_tokens' });
+		const defaults = patches.filter((patch) => patch.id === 'agent-default-model').pop();
+		expect(defaults.config.provider).toBe(row.config.provider);
+		const credentials = yaml.load(fs.readFileSync(path.join(TMP, 'dsh', '.credentials.yaml'), 'utf8'));
+		expect(credentials.version).toBe(1);
+		return {
+			endpoint: row.config.baseURL + '/chat/completions',
+			apiKey: credentials.refs[row.config.apiKeyEnv],
+			model: defaults.config.model,
+		};
+	},
 };
 
 /* 各客户端的对话协议：默认走 OpenAI chat/completions；Codex 桌面版例外——新版 core 只支持
@@ -498,6 +648,20 @@ const DIALOGUE = {
 		userText: (body) => body.input[0].content,
 	},
 };
+/* KiroCrew 走 codex harness：适配器后面就是 codex app-server，协议与 Codex 桌面版完全一致 */
+DIALOGUE.kirocrew = DIALOGUE.codex;
+/* Devin 同理：本地 ACP agent 拉起的就是 codex-acp 适配器 */
+DIALOGUE.devin = DIALOGUE.codex;
+/* DeepSeek Harness：pi-ai 的 openai-completions 形状，输出上限按写入器设的 compat 走 max_tokens */
+DIALOGUE.dsh = {
+	path: '/v1/chat/completions',
+	body: (model) => ({
+		model, max_tokens: 8192,
+		messages: [{ role: 'user', content: '你好，请回复确认。' }], stream: false,
+	}),
+	reply: (payload) => payload.choices[0].message.content,
+	userText: (body) => body.messages[0].content,
+};
 const DEFAULT_DIALOGUE = {
 	path: '/v1/chat/completions',
 	body: (model) => ({
@@ -511,6 +675,17 @@ const DEFAULT_DIALOGUE = {
 
 /* 各客户端写入前的环境铺垫（模拟「已安装并启动过一次」的现场） */
 function seedClient(id) {
+	if (id === 'dsh') {
+		/* 全新 profile：patch 文件是客户端自带的模板（注释 + 空列表），凭据文件尚未生成 */
+		fs.mkdirSync(path.join(TMP, 'dsh', 'profiles', 'desktop'), { recursive: true });
+		fs.writeFileSync(path.join(TMP, 'dsh', 'profiles', 'desktop', 'cordis.patch.yml'), [
+			'# Your patch layer for this dsh profile, applied after every bundle layer:',
+			'# a top-level YAML array of loader patch entries (id-targeted config',
+			'# overrides, disables, and insert lists; `!!js` expressions allowed).',
+			'[]',
+			'',
+		].join('\n'));
+	}
 	if (id === 'zcode') {
 		fs.mkdirSync(path.join(TMP, 'zcode', 'v2'), { recursive: true });
 		fs.writeFileSync(path.join(TMP, 'zcode', 'v2', 'config.json'), JSON.stringify({
@@ -698,6 +873,64 @@ function seedClient(id) {
 			'[model_providers.other]\nname = "Other"\nbase_url = "https://example.com/v1"\n'
 		);
 	}
+	if (id === 'loomy') {
+		/* 写入器要求数据根与 Local State 已存在（客户端启动过一次）；放一份用户既有配置，
+		 * 验证合并写入不丢别人的供应商 */
+		const root = path.join(TMP, 'loomy');
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: 'fixture' } }));
+		fs.writeFileSync(path.join(root, 'config.json'), `${JSON.stringify({
+			schemaVersion: 40,
+			revision: 7,
+			appearance: { themeId: 'new green', colorMode: 'system' },
+			defaults: {
+				harnessProfileId: 'sparkharness',
+				modelSelection: { providerId: 'official', modelId: 'auto' },
+				lastChatModelSelection: null,
+			},
+			harnessProfiles: { 'opencode-v2': { kind: 'opencode-v2' }, sparkharness: { kind: 'sparkharness' } },
+			modelProviders: [{
+				id: 'provider-custom-user',
+				name: 'User',
+				baseUrl: 'https://user.invalid/v1',
+				protocol: 'openai-chat',
+				credentialRef: 'provider-custom-user',
+				models: [],
+			}],
+		}, null, 2)}\n`);
+	}
+	if (id === 'perplexity') {
+		/* 放一份用户既有设置，验证合并写入不丢别人的键 */
+		const dir = path.join(TMP, 'perplexity');
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, 'runtime-app-settings.json'),
+			JSON.stringify({ notifications_enabled: true }, null, 2));
+	}
+	if (id === 'kirocrew') {
+		/* 网关配置必须已存在（KiroCrew 首次启动才生成）且带 agent 段；放一份用户既有配置，
+		 * 验证定点编辑不丢别人的键。Codex 侧不需要铺垫——写入器会自己建目录。 */
+		const dir = path.join(TMP, 'kirocrew');
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+			agent: { acp_backend: 'kas', model: 'auto', timeout: 2 },
+			ui: { themeAccent: '#8e48ff' },
+		}, null, 2));
+	}
+	if (id === 'devin') {
+		/* 注册表可以不存在（写入器会新建）；这里放一份带注释与用户自有 agent 的既有注册表，
+		 * 验证定点编辑不丢别人的条目。Codex 侧不需要铺垫——写入器会自己建目录。 */
+		const dir = path.join(TMP, 'devin');
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, 'registry.json'), [
+			'{',
+			'  // 用户自己加的注释',
+			'  "version": "1.0.0",',
+			'  "agents": [',
+			'    { "id": "my-agent", "name": "My Agent", "version": "0.1.0", "distribution": { "npx": { "package": "my-acp" } } }',
+			'  ]',
+			'}',
+		].join('\n'));
+	}
 }
 
 /* patchClient 的目录改写（各客户端 → 临时目录） */
@@ -724,6 +957,25 @@ const PATCHES = {
 	kimi: { appDirs: ['.ccb-test-tmp-e2e/kimiapp'] },
 	cursor: { appDirs: ['.ccb-test-tmp-e2e/cursorapp'] },
 	codex: { homeDir: '.ccb-test-tmp-e2e/codex', codexApplyFile: path.join(TMP, 'codex-apply.json') },
+	jimeng: { jimengModelsFile: path.join(TMP, 'jimeng', 'models.local.json') },
+	loomy: { homeDir: '.ccb-test-tmp-e2e/loomy' },
+	perplexity: { perplexitySettingsFile: path.join(TMP, 'perplexity', 'runtime-app-settings.json') },
+	/* KiroCrew：网关配置走 kirocrewConfigFile；Codex 侧用 codexHomeDir / codexApplyFile 改到临时目录，
+	 * 绝不能落到真实的 ~/.codex 与 ~/.ccb */
+	kirocrew: {
+		kirocrewConfigFile: path.join(TMP, 'kirocrew', 'config.json'),
+		codexHomeDir: '.ccb-test-tmp-e2e/codex',
+		codexApplyFile: path.join(TMP, 'codex-apply.json'),
+	},
+	/* Devin：注册表走 devinRegistryFile；Codex 侧同样用 codexHomeDir / codexApplyFile 改到临时目录，
+	 * 绝不能落到真实的 %APPDATA%\Code\User\acp、~/.codex 与 ~/.ccb */
+	devin: {
+		devinRegistryFile: path.join(TMP, 'devin', 'registry.json'),
+		codexHomeDir: '.ccb-test-tmp-e2e/codex',
+		codexApplyFile: path.join(TMP, 'codex-apply.json'),
+	},
+	/* DeepSeek Harness：harness 数据根整体改到临时目录，绝不能落到真实的 ~/.dsh */
+	dsh: { dshHome: path.join(TMP, 'dsh') },
 };
 
 /* ---------- 逐客户端的对话闭环 ---------- */
@@ -766,9 +1018,21 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 				}
 				if (id === 'kimi') setKimiSafeStorage(fakeKimiStorage);
 				if (id === 'autoclaw2') setAutoClaw2SafeStorage(fakeKimiStorage);
+				/* 即梦：默认会 taskkill 残留的 dreamina-pc-agent.exe，用例里必须停用 */
+				if (id === 'jimeng') setAgentStopper(() => false);
+				if (id === 'perplexity') setPerplexityAgentStopper(() => false);
+				/* KiroCrew：默认会结束残留的 KiroCrew 网关进程，用例里必须停用 */
+				if (id === 'kirocrew') setKiroCrewGatewayStopper(() => false);
+				/* Devin：默认会去探测本机有没有装 codex-acp（where / npm 目录），用例里固定走 npx */
+				if (id === 'devin') setDevinAgentResolver(() => ({ kind: 'npx' }));
+				if (id === 'loomy') setLoomyCrypto(fakeLoomyCodec);
 				try {
 				seedClient(id);
-				const c = cfg();
+				/* 即梦只写精选清单里的模型：写入器会丢掉 cfg 里的其它模型，用例的 cfg 也跟着换 */
+				const c = id === 'jimeng'
+					? { ...cfg(), models: [JIMENG_PREFERRED_MODEL_ID], defaultModel: JIMENG_PREFERRED_MODEL_ID }
+					: cfg();
+				relayModels = c.models;
 				const d = DIALOGUE[id] || DEFAULT_DIALOGUE;
 
 				/* 1. 一键配置写入 */
@@ -829,6 +1093,11 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 			} finally {
 				if (id === 'kimi') setKimiSafeStorage(null);
 				if (id === 'autoclaw2') setAutoClaw2SafeStorage(null);
+				if (id === 'jimeng') setAgentStopper(null);
+				if (id === 'perplexity') setPerplexityAgentStopper(null);
+				if (id === 'kirocrew') setKiroCrewGatewayStopper(null);
+				if (id === 'devin') setDevinAgentResolver(null);
+				if (id === 'loomy') setLoomyCrypto(null);
 				if (bridgeOff) {
 					if (savedBridge === undefined) delete process.env.CCB_QW_BRIDGE;
 					else process.env.CCB_QW_BRIDGE = savedBridge;
@@ -861,6 +1130,12 @@ describe('一键配置 → 对话 完整链路（本地 mock 中转站）', () =
 			kimi: 'kimi',
 			cursor: 'cursor',
 			codex: 'codex',
+			jimeng: 'jimeng',
+			loomy: 'loomy',
+			perplexity: 'perplexity',
+			kirocrew: 'kirocrew',
+			devin: 'devin',
+			dsh: 'dsh',
 		};
 		const writersInUse = new Set(CLIENTS.map((c) => c.writer));
 		/* 清单里出现的每个写入器都必须有代表用例（防止新增写入器时漏掉对话验收） */

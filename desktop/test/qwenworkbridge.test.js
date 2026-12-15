@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const bridge = require('../electron/lib/qwenworkbridge');
@@ -60,7 +60,7 @@ function makeArchive(content, blockSize = 64, rendererContent) {
 	return Buffer.concat([size, headerBuffer, content, rendererContent]);
 }
 
-function fixture(prefixLength = 128) {
+function fixture(prefixLength = 128, variantIndex = 0) {
 	const dir = tempDir();
 	const file = path.join(dir, 'app.asar');
 	const content = Buffer.concat([
@@ -68,13 +68,37 @@ function fixture(prefixLength = 128) {
 		...bridge.QWENWORK_PATCHES.flatMap((p) => [p.from, Buffer.from('\n// separator\n')]),
 		Buffer.alloc(31, 9),
 	]);
+	const patch = bridge.QWENWORK_RENDERER_PATCHES[variantIndex];
 	const rendererContent = Buffer.concat([
 		Buffer.alloc(23, 3),
-		...bridge.QWENWORK_RENDERER_PATCHES.flatMap((p) => [p.from, Buffer.from('\n// renderer separator\n')]),
+		patch.from,
+		Buffer.from('\n// renderer separator\n'),
+		patch.witness,
+		Buffer.from('\n// renderer separator\n'),
 	]);
 	const original = makeArchive(content, 64, rendererContent);
 	fs.writeFileSync(file, original);
-	return { file, original, content, rendererContent };
+	return { file, original, content, rendererContent, patch };
+}
+
+/* 压缩器换了一套变量名（已知变体全部落空），只能靠 witness 形状现场推导锚点 */
+function genericFixture() {
+	const dir = tempDir();
+	const file = path.join(dir, 'app.asar');
+	const content = Buffer.concat([
+		Buffer.alloc(128, 7),
+		...bridge.QWENWORK_PATCHES.flatMap((p) => [p.from, Buffer.from('\n// separator\n')]),
+		Buffer.alloc(31, 9),
+	]);
+	const rendererContent = Buffer.concat([
+		Buffer.alloc(23, 3),
+		Buffer.from('b=q.useMemo(()=>[],[z,k])', 'utf8'),
+		Buffer.from('\n// renderer separator\n'),
+		Buffer.from('w=q.useMemo(()=>k?.models??[],[k])', 'utf8'),
+	]);
+	const original = makeArchive(content, 64, rendererContent);
+	fs.writeFileSync(file, original);
+	return { file, original, rendererContent };
 }
 
 function readEntry(file, targetPath) {
@@ -99,7 +123,15 @@ function expectValidIntegrity(file, targetPath = MAIN_FILE) {
 	return { info, content };
 }
 
+let previousState;
+beforeEach(() => {
+	previousState = process.env.CCB_QWENWORK_BRIDGE_STATE;
+	process.env.CCB_QWENWORK_BRIDGE_STATE = path.join(tempDir(), 'bridge-state.json');
+});
+
 afterEach(() => {
+	if (previousState === undefined) delete process.env.CCB_QWENWORK_BRIDGE_STATE;
+	else process.env.CCB_QWENWORK_BRIDGE_STATE = previousState;
 	asar.uncacheAll();
 	while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true });
 });
@@ -201,5 +233,50 @@ describe('千问办公等长 BYOK 桥接', () => {
 			{ details: { [field]: exe, exePath: path.join(root, 'absent', 'Launcher.exe') } },
 		);
 		expect(files).toEqual([current]);
+	});
+
+	it('2.6.2 渲染锚点：应用、幂等与回滚均还原原始字节', () => {
+		const { file, original, patch } = fixture(128, 2);
+		expect(bridge.patchQwenWorkAsar(file)).toBe(true);
+		expect(bridge.patchQwenWorkAsar(file)).toBe(false);
+		const { content } = expectValidIntegrity(file, RENDERER_FILE);
+		expect(content.includes(patch.to)).toBe(true);
+		expect(bridge.rollbackQwenWorkAsar(file)).toBe(true);
+		expect(fs.readFileSync(file).equals(original)).toBe(true);
+	});
+
+	it('未知压缩变量名：按 witness 推导锚点，幂等且按记录还原原始字节', () => {
+		const { file, original, rendererContent } = genericFixture();
+		expect(bridge.patchQwenWorkAsar(file)).toBe(true);
+		expect(bridge.patchQwenWorkAsar(file)).toBe(false);
+		const { content } = expectValidIntegrity(file, RENDERER_FILE);
+		expect(content.includes(Buffer.from('b=k?.customModels??[]', 'utf8'))).toBe(true);
+		expect(content.equals(rendererContent)).toBe(false);
+		expect(fs.existsSync(process.env.CCB_QWENWORK_BRIDGE_STATE)).toBe(true);
+		expect(bridge.rollbackQwenWorkAsar(file)).toBe(true);
+		expect(fs.readFileSync(file).equals(original)).toBe(true);
+		expect(bridge.rollbackQwenWorkAsar(file)).toBe(false);
+	});
+
+	it('通用补丁缺少回滚记录时拒绝还原且文件不变', () => {
+		const { file } = genericFixture();
+		expect(bridge.patchQwenWorkAsar(file)).toBe(true);
+		fs.rmSync(process.env.CCB_QWENWORK_BRIDGE_STATE, { force: true });
+		const patched = fs.readFileSync(file);
+		expect(() => bridge.rollbackQwenWorkAsar(file)).toThrow(/回滚记录/);
+		expect(fs.readFileSync(file).equals(patched)).toBe(true);
+	});
+
+	it('witness 出现多次时放弃通用推导', () => {
+		const { file } = genericFixture();
+		const raw = asar.getRawHeader(file);
+		const info = raw.header.files.out.files.renderer.files.assets.files['mermaid-GHXKKRXX-BmjJklh1.js'];
+		const contentOffset = 8 + raw.headerSize + Number(info.offset);
+		const buffer = fs.readFileSync(file);
+		buffer.write('w=q.useMemo(()=>k?.models??[],[k])', contentOffset + 5, 'latin1');
+		fs.writeFileSync(file, buffer);
+		const damaged = fs.readFileSync(file);
+		expect(() => bridge.patchQwenWorkAsar(file)).toThrow(/自定义模型选择器数据源/);
+		expect(fs.readFileSync(file).equals(damaged)).toBe(true);
 	});
 });

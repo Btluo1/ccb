@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex" />
+<title>CCB · 管理后台</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<style>
+:root {
+	--bg: #ffffff; --bg-soft: #f6f8fb; --card: #ffffff; --line: #e5e9f0;
+	--text: #17203a; --muted: #5a677d; --dim: #8b95a8;
+	--accent: #2f6fed; --violet: #7c5cd6; --green: #16a34a; --red: #dc2626; --amber: #b45309;
+	--mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+	background: var(--bg-soft); color: var(--text);
+	font: 15px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+	-webkit-font-smoothing: antialiased; min-height: 100vh; display: flex; flex-direction: column;
+}
+.top { background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20; }
+.toprow { max-width: 1180px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.logo {
+	width: 32px; height: 32px; border-radius: 8px; flex: none; display: block;
+	background: linear-gradient(135deg, #2f6fed, #7c5cd6); box-shadow: 0 4px 14px rgba(47,111,237,.3);
+}
+.logo svg { display: block; width: 100%; height: 100%; }
+.brand small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.tagadmin { font-size: 11px; font-weight: 700; color: var(--violet); border: 1px solid #ddd2f5; background: #f7f4fe; border-radius: 20px; padding: 2px 9px; }
+.topright { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+.topright a { color: var(--muted); text-decoration: none; }
+.topright a:hover { color: var(--accent); }
+
+main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px; }
+.narrow { max-width: 440px; margin: 8vh auto 0; }
+
+/* ---------- 通用组件 ---------- */
+.authcard, .card {
+	background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+	padding: 24px; box-shadow: 0 2px 10px rgba(23,32,58,.05);
+}
+.authcard { padding: 30px 28px; }
+.authcard h1 { font-size: 20px; text-align: center; }
+.authsub { color: var(--muted); font-size: 13px; text-align: center; margin: 6px 0 20px; }
+label.field { display: block; margin-bottom: 14px; }
+label.field span { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+input, select, textarea {
+	width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+	padding: 10px 13px; font-size: 14px; color: var(--text); outline: none; transition: border-color .15s;
+	font-family: inherit;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47,111,237,.12); }
+.btn {
+	display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+	border: 1px solid var(--line); background: var(--card); color: var(--text);
+	border-radius: 10px; padding: 9px 16px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: all .15s;
+	white-space: nowrap;
+}
+.btn:hover { border-color: #c6d0e0; }
+.btn.primary { background: linear-gradient(135deg, #2f6fed, #7c5cd6); color: #fff; border: none; box-shadow: 0 4px 18px rgba(47,111,237,.28); }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn.small { padding: 5px 11px; font-size: 12px; }
+.btn.danger { color: var(--red); border-color: #f3c6c6; }
+.btn.danger:hover { background: #fef2f2; border-color: #e9a7a7; }
+.status { min-height: 20px; font-size: 13px; margin-top: 12px; }
+/* .btn 的 display 会覆盖 UA 的 [hidden]，必须显式兜底，否则隐藏按钮仍会显示 */
+[hidden] { display: none !important; }
+.status.ok { color: var(--green); }
+.status.err { color: var(--red); }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.dim { color: var(--dim); font-size: 12px; }
+
+/* ---------- 布局：侧栏 + 内容 ---------- */
+.shell { display: grid; grid-template-columns: 190px 1fr; gap: 20px; align-items: start; }
+.side { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px; box-shadow: 0 2px 10px rgba(23,32,58,.05); position: sticky; top: 78px; }
+.side button {
+	display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+	border: none; background: none; color: var(--muted); font: 600 13.5px inherit;
+	padding: 10px 12px; border-radius: 10px; cursor: pointer; transition: all .12s;
+}
+.side button:hover { background: var(--bg-soft); color: var(--text); }
+.side button.on { background: linear-gradient(135deg, #2f6fed, #7c5cd6); color: #fff; box-shadow: 0 4px 14px rgba(47,111,237,.25); }
+.side .sep { height: 1px; background: var(--line); margin: 8px 6px; }
+.panel { display: flex; flex-direction: column; gap: 18px; }
+.panel h2 { font-size: 16px; display: flex; align-items: center; gap: 9px; }
+.panel .desc { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+/* ---------- 统计卡 ---------- */
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.stat { background: var(--bg-soft); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.stat .k { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.stat .v { font: 700 22px/1.25 var(--mono); }
+.stat .s { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+.stat.warn .v { color: var(--amber); }
+.stat.bad .v { color: var(--red); }
+.stat.good .v { color: var(--green); }
+
+/* ---------- 趋势条 ---------- */
+.trend { display: flex; align-items: flex-end; gap: 5px; height: 96px; margin-top: 8px; }
+.trend .bar { flex: 1; max-width: 46px; min-width: 6px; background: linear-gradient(180deg, #7c5cd6, #2f6fed); border-radius: 4px 4px 0 0; position: relative; }
+.trend .bar:hover::after {
+	content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+	background: var(--text); color: #fff; font-size: 11px; padding: 3px 7px; border-radius: 6px; white-space: nowrap; z-index: 5;
+}
+.trend .bar.empty { background: var(--line); }
+.trend-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); margin-top: 6px; }
+
+/* ---------- 表格 ---------- */
+.toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.toolbar input { flex: 1; min-width: 170px; max-width: 280px; }
+.toolbar select { width: auto; min-width: 110px; }
+.tblwrap { overflow-x: auto; margin-top: 14px; }
+table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.tbl th, table.tbl td { border-bottom: 1px solid var(--line); padding: 9px 10px; text-align: left; white-space: nowrap; }
+table.tbl th { background: var(--bg-soft); color: var(--muted); font-weight: 600; font-size: 12px; }
+table.tbl tbody tr:hover { background: #fafbfe; }
+table.tbl td.num { font-family: var(--mono); }
+.badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); background: var(--bg-soft); }
+.badge.ok { color: var(--green); border-color: #b7e4c7; background: #f0faf3; font-weight: 700; }
+.badge.bad { color: var(--red); border-color: #f3c6c6; background: #fef2f2; font-weight: 700; }
+.badge.warn { color: var(--amber); border-color: #f0dcae; background: #fdf8ec; font-weight: 700; }
+.badge.admin { color: var(--violet); border-color: #ddd2f5; background: #f7f4fe; }
+.rowacts { display: flex; gap: 6px; }
+.pager { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+.empty { text-align: center; color: var(--dim); font-size: 13px; padding: 26px 0; }
+
+/* ---------- 弹窗 ---------- */
+.mask { position: fixed; inset: 0; background: rgba(23,32,58,.42); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 60; }
+.modal { background: var(--card); border-radius: 16px; width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(23,32,58,.28); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.modal-head h3 { font-size: 15px; }
+.modal-body { padding: 20px 22px; }
+.modal-sec { border-top: 1px dashed var(--line); margin-top: 18px; padding-top: 16px; }
+.modal-sec:first-child { border-top: none; margin-top: 0; padding-top: 0; }
+.modal-sec h4 { font-size: 13.5px; margin-bottom: 4px; }
+.modal-sec .dim { margin-bottom: 10px; }
+.inline { display: flex; gap: 8px; flex-wrap: wrap; }
+.inline input { flex: 1; min-width: 130px; }
+.kv { display: grid; grid-template-columns: 88px 1fr; gap: 5px 12px; font-size: 13px; margin-bottom: 4px; }
+.kv .k { color: var(--muted); }
+.keybox { font-family: var(--mono); font-size: 12.5px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; word-break: break-all; margin-top: 10px; }
+
+/* ---------- toast ---------- */
+#toast { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%) translateY(16px); opacity: 0; pointer-events: none;
+	background: var(--text); color: #fff; font-size: 13.5px; padding: 10px 18px; border-radius: 10px; transition: all .22s; z-index: 90; max-width: 80vw; }
+#toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+@media (max-width: 900px) {
+	.shell { grid-template-columns: 1fr; }
+	.side { position: static; display: flex; overflow-x: auto; gap: 6px; }
+	.side .sep { display: none; }
+	.stats { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+	<div class="toprow">
+		<div class="brand">
+			<span class="logo" aria-hidden="true"><svg viewBox="0 0 128 128"><path d="M85.9 85.9 A31 31 0 1 1 85.9 42.1" fill="none" stroke="#ffffff" stroke-width="15" stroke-linecap="round" /><path d="M56.5 50.5 L68.5 64 L56.5 77.5" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+			CCB<small>AI 编程助手一键配置</small><span class="tagadmin">管理后台</span>
+		</div>
+		<div class="topright">
+			<span id="whoami"></span>
+			<a href="/app/">用户控制台</a>
+			<a href="/">官网</a>
+			<button class="btn small" id="logoutBtn" type="button" hidden>退出登录</button>
+		</div>
+	</div>
+</div>
+
+<main>
+	<!-- ============ 登录 ============ -->
+	<section id="viewLogin" hidden>
+		<div class="narrow">
+			<div class="authcard">
+				<h1>管理后台</h1>
+				<p class="authsub">请使用管理员账号登录</p>
+				<form id="loginForm" novalidate>
+					<label class="field"><span>用户名</span>
+						<input id="fUser" type="text" autocomplete="username" spellcheck="false" placeholder="管理员用户名" />
+					</label>
+					<label class="field"><span>密码</span>
+						<input id="fPass" type="password" autocomplete="current-password" placeholder="密码" />
+					</label>
+					<button class="btn primary" style="width:100%;padding:12px 0" id="loginBtn" type="submit">登录</button>
+					<div class="status" id="loginStatus"></div>
+				</form>
+			</div>
+		</div>
+	</section>
+
+	<!-- ============ 非管理员 ============ -->
+	<section id="viewDenied" hidden>
+		<div class="narrow">
+			<div class="authcard" style="text-align:center">
+				<h1>无访问权限</h1>
+				<p class="authsub" id="deniedMsg">该账号不是管理员。</p>
+				<div style="display:flex;gap:10px;justify-content:center">
+					<a class="btn small" href="/app/">前往用户控制台</a>
+					<button class="btn small" id="deniedLogout" type="button">换个账号登录</button>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<!-- ============ 管理后台 ============ -->
+	<section id="viewAdmin" hidden>
+		<div class="shell">
+			<nav class="side" id="side">
+				<button data-panel="overview" class="on" type="button">概览</button>
+				<button data-panel="users" type="button">用户管理</button>
+				<button data-panel="keys" type="button">平台密钥</button>
+				<button data-panel="cards" type="button">兑换卡</button>
+				<div class="sep"></div>
+				<button data-panel="models" type="button">模型监控</button>
+				<button data-panel="upstream" type="button">上游渠道</button>
+			</nav>
+			<div class="panel" id="panel"></div>
+		</div>
+	</section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+
+/* ===================== 基础设施 ===================== */
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s)
+	.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const money = (n) => '$' + Number(n || 0).toFixed(n != null && Math.abs(n) < 1 ? 4 : 2);
+const num = (n) => Number(n || 0).toLocaleString('zh-CN');
+const dt = (s) => (s ? String(s).replace('T', ' ').slice(0, 16) : '—');
+
+const state = {
+	token: localStorage.getItem('token') || null,
+	me: null,
+	panel: 'overview',
+	overview: null,
+	upstream: null,
+	models: null,
+	modelsRange: '7d',
+	users: { items: [], total: 0, page: 1, pageSize: 20, search: '', banned: '' },
+	keys: { items: [], total: 0, page: 1, pageSize: 20, search: '', status: '' },
+	cards: { items: [], total: 0, page: 1, pageSize: 20, search: '', status: '' },
+	dialog: null,
+};
+
+let toastTimer = null;
+function toast(msg) {
+	const el = $('#toast');
+	el.textContent = msg;
+	el.classList.add('on');
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => el.classList.remove('on'), 2600);
+}
+
+async function api(path, options = {}) {
+	const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+	if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+	let res;
+	try {
+		res = await fetch(path, { ...options, headers });
+	} catch {
+		return { error: '网络错误，无法连接服务' };
+	}
+	let data = {};
+	try { data = await res.json(); } catch {}
+	if (!res.ok) {
+		data.error = data.error || '请求失败（HTTP ' + res.status + '）';
+		data.httpStatus = res.status;
+	}
+	return data;
+}
+
+/* 危险操作统一二次确认 */
+const confirmDo = (msg) => window.confirm(msg);
+
+/* ===================== 视图切换 ===================== */
+
+function show(view) {
+	$('#viewLogin').hidden = view !== 'login';
+	$('#viewDenied').hidden = view !== 'denied';
+	$('#viewAdmin').hidden = view !== 'admin';
+	$('#logoutBtn').hidden = view === 'login';
+	$('#whoami').textContent = state.me ? state.me.username : '';
+}
+
+function setLoginStatus(kind, msg) {
+	const el = $('#loginStatus');
+	el.className = 'status ' + (kind || '');
+	el.textContent = msg || '';
+}
+
+/* ===================== 概览 ===================== */
+
+function renderTrend(trend) {
+	if (!trend || !trend.length) return '<div class="empty">暂无用量数据</div>';
+	const max = Math.max(...trend.map((t) => t.cost), 0.000001);
+	const bars = trend.map((t) => {
+		const h = Math.max(2, Math.round((t.cost / max) * 88));
+		return `<div class="bar ${t.cost ? '' : 'empty'}" style="height:${h}px" data-tip="${esc(t.day)} · ${money(t.cost)}"></div>`;
+	}).join('');
+	const first = trend[0].day.slice(5);
+	const last = trend[trend.length - 1].day.slice(5);
+	return `<div class="trend">${bars}</div><div class="trend-axis"><span>${esc(first)}</span><span>近 14 天消费</span><span>${esc(last)}</span></div>`;
+}
+
+function panelOverview() {
+	const o = state.overview;
+	if (!o) return '<div class="card"><div class="empty">加载中…</div></div>';
+	const u = o.users, s = o.usage, k = o.keys, c = o.cards;
+	return `
+	<div class="card">
+		<div class="head">
+			<div>
+				<h2>系统概览</h2>
+				<p class="desc">仅统计 CCB 渠道用户与数据（不含中转站邮箱注册用户）。消费为北京时间口径。</p>
+			</div>
+			<button class="btn small" data-act="reload-overview" type="button">刷新</button>
+		</div>
+		<div class="stats" style="margin-top:16px">
+			<div class="stat"><div class="k">CCB 用户</div><div class="v">${num(u.total)}</div><div class="s">今日新增 ${num(u.newToday)} · 7 日 ${num(u.new7d)}</div></div>
+			<div class="stat"><div class="k">余额总额</div><div class="v">${money(u.credits)}</div><div class="s">${u.banned ? `已停用 ${num(u.banned)} 个账号` : '无停用账号'}</div></div>
+			<div class="stat good"><div class="k">今日消费</div><div class="v">${money(s.today)}</div><div class="s">7 日活跃 ${num(u.active7d)} 人</div></div>
+			<div class="stat"><div class="k">本月消费</div><div class="v">${money(s.month)}</div><div class="s">模型价格与 Codeb 同步</div></div>
+			<div class="stat"><div class="k">平台密钥</div><div class="v">${num(k.active)}</div><div class="s">已吊销 ${num(k.inactive)}</div></div>
+			<div class="stat"><div class="k">未用卡密</div><div class="v">${num(c.unused)}</div><div class="s">面额 ${money(c.unusedValue)}</div></div>
+			<div class="stat"><div class="k">已用卡密</div><div class="v">${num(c.used)}</div><div class="s">面额 ${money(c.usedValue)}</div></div>
+			<div class="stat ${u.banned ? 'warn' : ''}"><div class="k">停用账号</div><div class="v">${num(u.banned)}</div><div class="s">封禁会同时吊销其密钥</div></div>
+		</div>
+	</div>
+	<div class="card">
+		<h2>消费趋势</h2>
+		<p class="desc">近 14 天每日实际用量（中转 API 计费结果）</p>
+		${renderTrend(o.trend)}
+	</div>`;
+}
+
+/* ===================== 用户管理 ===================== */
+
+function userRows() {
+	const { items } = state.users;
+	if (!items.length) return '<tr><td colspan="8"><div class="empty">没有匹配的用户</div></td></tr>';
+	return items.map((u) => `
+		<tr>
+			<td class="num">${u.id}</td>
+			<td>${esc(u.username)} ${u.isAdmin ? '<span class="badge admin">管理员</span>' : ''} ${u.banned ? '<span class="badge bad">已停用</span>' : ''}</td>
+			<td class="num">${money(u.credits)}</td>
+			<td class="num">${money(u.todayCost)}</td>
+			<td class="num">${money(u.monthCost)}</td>
+			<td class="num">${num(u.keyCount)}</td>
+			<td class="dim">${esc(dt(u.createdAt))}</td>
+			<td><div class="rowacts"><button class="btn small" data-act="user-detail" data-id="${u.id}" type="button">管理</button></div></td>
+		</tr>`).join('');
+}
+
+function pager(scope) {
+	const s = state[scope];
+	const pages = Math.max(1, Math.ceil(s.total / s.pageSize));
+	return `
+	<div class="pager">
+		<button class="btn small" data-act="page" data-scope="${scope}" data-page="${s.page - 1}" ${s.page <= 1 ? 'disabled' : ''} type="button">上一页</button>
+		<span>第 ${s.page} / ${pages} 页 · 共 ${num(s.total)} 条</span>
+		<button class="btn small" data-act="page" data-scope="${scope}" data-page="${s.page + 1}" ${s.page >= pages ? 'disabled' : ''} type="button">下一页</button>
+	</div>`;
+}
+
+function panelUsers() {
+	return `
+	<div class="card">
+		<h2>用户管理</h2>
+		<p class="desc">仅展示经 CCB 注册的用户。重置密码会强制其下线；停用会同时吊销其全部平台密钥。</p>
+		<div class="toolbar" style="margin-top:14px">
+			<input id="userSearch" type="text" placeholder="搜索用户名（至少 2 个字符）" value="${esc(state.users.search)}" />
+			<select id="userBanned">
+				<option value="">全部状态</option>
+				<option value="0" ${state.users.banned === '0' ? 'selected' : ''}>正常</option>
+				<option value="1" ${state.users.banned === '1' ? 'selected' : ''}>已停用</option>
+			</select>
+			<button class="btn small" data-act="load-users" type="button">查询</button>
+		</div>
+		<div class="tblwrap">
+			<table class="tbl">
+				<thead><tr><th>ID</th><th>用户名</th><th>余额</th><th>今日</th><th>本月</th><th>密钥</th><th>注册时间</th><th>操作</th></tr></thead>
+				<tbody>${userRows()}</tbody>
+			</table>
+		</div>
+		${pager('users')}
+	</div>`;
+}
+
+async function loadUsers() {
+	const s = state.users;
+	const qs = new URLSearchParams({ page: s.page, pageSize: s.pageSize });
+	if (s.search) qs.set('search', s.search);
+	if (s.banned) qs.set('banned', s.banned);
+	const r = await api('/api/admin/users?' + qs);
+	if (r.error) { toast(r.error); return; }
+	Object.assign(state.users, { items: r.items || [], total: r.total || 0, page: r.page || 1, pageSize: r.pageSize || 20 });
+	renderPanel();
+}
+
+/* ---------- 用户详情弹窗 ---------- */
+
+async function openUserDetail(id) {
+	const r = await api('/api/admin/users/' + id);
+	if (r.error) { toast(r.error); return; }
+	state.dialog = { type: 'user', data: r };
+	renderPanel();
+}
+
+function userDialog() {
+	const d = state.dialog;
+	if (!d || d.type !== 'user') return '';
+	const { user: u, keys, logs, usage30, totalCost } = d.data;
+	const used = usage30.reduce((a, b) => a + b.cost, 0);
+	return `
+	<div class="mask" data-act="close-dialog">
+		<div class="modal" data-stop="1">
+			<div class="modal-head">
+				<h3>${esc(u.username)} <span class="dim">#${u.id}</span></h3>
+				<button class="btn small" data-act="close-dialog" type="button">关闭</button>
+			</div>
+			<div class="modal-body">
+				<div class="kv">
+					<span class="k">余额</span><span class="mono">${money(u.credits)}</span>
+					<span class="k">今日消费</span><span class="mono">${money(u.todayCost)}</span>
+					<span class="k">本月消费</span><span class="mono">${money(u.monthCost)}</span>
+					<span class="k">累计消费</span><span class="mono">${money(totalCost)}</span>
+					<span class="k">近 30 天</span><span class="mono">${money(used)}</span>
+					<span class="k">注册时间</span><span>${esc(dt(u.createdAt))}</span>
+					<span class="k">状态</span><span>${u.banned ? '<span class="badge bad">已停用</span> ' + esc(u.banReason || '') : '<span class="badge ok">正常</span>'} ${u.isAdmin ? '<span class="badge admin">管理员</span>' : ''}</span>
+				</div>
+
+				<div class="modal-sec">
+					<h4>调整余额</h4>
+					<p class="dim">正数充值、负数扣减；扣减不会让余额变成负数。操作会写入审计日志。</p>
+					<div class="inline">
+						<input id="adjAmount" type="number" step="0.01" placeholder="金额，如 10 或 -5" />
+						<input id="adjReason" type="text" placeholder="原因（可选）" />
+						<button class="btn small primary" data-act="adjust-credits" data-id="${u.id}" type="button">执行</button>
+					</div>
+				</div>
+
+				<div class="modal-sec">
+					<h4>重置密码</h4>
+					<p class="dim">重置后该用户所有已登录设备会立即失效。</p>
+					<div class="inline">
+						<input id="newPass" type="text" placeholder="新密码（至少 6 位）" />
+						<button class="btn small" data-act="reset-password" data-id="${u.id}" type="button">重置</button>
+					</div>
+				</div>
+
+				<div class="modal-sec">
+					<h4>管理员权限</h4>
+					<p class="dim">管理员可进入本后台。不能撤销自己的权限，也不能撤销最后一名管理员。</p>
+					<button class="btn small ${u.isAdmin ? 'danger' : ''}" data-act="set-admin" data-id="${u.id}" data-v="${u.isAdmin ? 0 : 1}" type="button">${u.isAdmin ? '撤销管理员' : '设为管理员'}</button>
+				</div>
+
+				<div class="modal-sec">
+					<h4>账号停用</h4>
+					<p class="dim">停用后：无法登录、无法取新密钥，并立即吊销其全部平台密钥（中转站 /v1 只认密钥状态）。</p>
+					${u.banned
+						? `<button class="btn small" data-act="set-ban" data-id="${u.id}" data-v="0" type="button">恢复账号</button>`
+						: `<div class="inline">
+							<input id="banReason" type="text" placeholder="停用原因（可选）" />
+							<button class="btn small danger" data-act="set-ban" data-id="${u.id}" data-v="1" type="button">停用账号</button>
+						</div>`}
+				</div>
+
+				<div class="modal-sec">
+					<h4>平台密钥（${keys.length}）</h4>
+					${keys.length ? keys.map((k) => `<div class="kv"><span class="k">#${k.id} ${esc(k.status)}</span><span class="mono dim">hash ${esc(k.hash8 || '—')} · 建于 ${esc(dt(k.createdAt))}</span></div>`).join('') : '<p class="dim">尚未生成密钥</p>'}
+				</div>
+
+				<div class="modal-sec">
+					<h4>操作审计（最近 50 条）</h4>
+					${logs.length ? logs.map((l) => `<div class="kv"><span class="k">${esc(dt(l.created_at))}</span><span>${esc(l.action)} · ${esc(l.detail || '')}</span></div>`).join('') : '<p class="dim">暂无记录</p>'}
+				</div>
+			</div>
+		</div>
+	</div>`;
+}
+
+/* ---------- 密钥明文弹窗 ---------- */
+
+function revealDialog() {
+	const d = state.dialog;
+	if (!d || d.type !== 'reveal') return '';
+	return `
+	<div class="mask" data-act="close-dialog">
+		<div class="modal" style="max-width:540px" data-stop="1">
+			<div class="modal-head">
+				<h3>密钥明文 <span class="dim">#${d.id}</span></h3>
+				<button class="btn small" data-act="close-dialog" type="button">关闭</button>
+			</div>
+			<div class="modal-body">
+				<p class="dim">本次查看已写入审计日志。请勿通过聊天工具传播，用完请及时关闭本窗口。</p>
+				<div class="keybox" id="keyPlain">${esc(d.data)}</div>
+				<button class="btn small" data-act="copy-reveal" type="button" style="margin-top:10px">复制密钥</button>
+			</div>
+		</div>
+	</div>`;
+}
+
+/* ===================== 平台密钥 ===================== */
+
+function keyRows() {
+	const { items } = state.keys;
+	if (!items.length) return '<tr><td colspan="7"><div class="empty">没有匹配的密钥</div></td></tr>';
+	return items.map((k) => `
+		<tr>
+			<td class="num">${k.id}</td>
+			<td>${esc(k.username || '—')} <span class="dim">#${k.userId}</span></td>
+			<td>${k.status === 'active' ? '<span class="badge ok">有效</span>' : '<span class="badge bad">已吊销</span>'}</td>
+			<td class="mono dim">${esc(k.keyPrefix)}${esc(k.hash8 || '—')}…</td>
+			<td class="dim">${esc(dt(k.createdAt))}</td>
+			<td class="dim">${esc(dt(k.lastUsedAt))}</td>
+			<td><div class="rowacts">
+				<button class="btn small" data-act="reveal-key" data-id="${k.id}" type="button">查看明文</button>
+				${k.status === 'active' ? `<button class="btn small danger" data-act="revoke-key" data-id="${k.id}" type="button">吊销</button>` : ''}
+			</div></td>
+		</tr>`).join('');
+}
+
+function panelKeys() {
+	return `
+	<div class="card">
+		<h2>平台密钥</h2>
+		<p class="desc">CCB 为用户生成的 <span class="mono">sk-ccb-*</span> 密钥（中转站 table <span class="mono">platform_api_keys</span>，label=ccb）。列表只显示掩码；「查看明文」会写审计并按管理员限频。</p>
+		<div class="toolbar" style="margin-top:14px">
+			<input id="keySearch" type="text" placeholder="按用户名搜索" value="${esc(state.keys.search)}" />
+			<select id="keyStatus">
+				<option value="">全部状态</option>
+				<option value="active" ${state.keys.status === 'active' ? 'selected' : ''}>有效</option>
+				<option value="revoked" ${state.keys.status === 'revoked' ? 'selected' : ''}>已吊销</option>
+			</select>
+			<button class="btn small" data-act="load-keys" type="button">查询</button>
+		</div>
+		<div class="tblwrap">
+			<table class="tbl">
+				<thead><tr><th>ID</th><th>用户</th><th>状态</th><th>密钥</th><th>创建</th><th>最后使用</th><th>操作</th></tr></thead>
+				<tbody>${keyRows()}</tbody>
+			</table>
+		</div>
+		${pager('keys')}
+	</div>`;
+}
+
+async function loadKeys() {
+	const s = state.keys;
+	const qs = new URLSearchParams({ page: s.page, pageSize: s.pageSize });
+	if (s.search) qs.set('search', s.search);
+	if (s.status) qs.set('status', s.status);
+	const r = await api('/api/admin/keys?' + qs);
+	if (r.error) { toast(r.error); return; }
+	Object.assign(state.keys, { items: r.items || [], total: r.total || 0, page: r.page || 1, pageSize: r.pageSize || 20 });
+	renderPanel();
+}
+
+/* ===================== 兑换卡 ===================== */
+
+function cardRows() {
+	const { items } = state.cards;
+	if (!items.length) return '<tr><td colspan="7"><div class="empty">没有匹配的兑换卡</div></td></tr>';
+	return items.map((c) => `
+		<tr>
+			<td class="num">${c.id}</td>
+			<td class="mono">${esc(c.code)}</td>
+			<td class="num">${money(c.credits)}</td>
+			<td>${c.status === 'used' ? '<span class="badge">已使用</span>' : '<span class="badge ok">未使用</span>'}</td>
+			<td>${c.usedUsername ? esc(c.usedUsername) + ' <span class="dim">#' + c.used_by + '</span>' : '<span class="dim">—</span>'}</td>
+			<td class="dim">${esc(dt(c.created_at))}</td>
+			<td><div class="rowacts">${c.status === 'unused'
+				? `<button class="btn small danger" data-act="del-card" data-id="${c.id}" data-code="${esc(c.code)}" type="button">删除</button>`
+				: '<span class="dim">—</span>'}</div></td>
+		</tr>`).join('');
+}
+
+function panelCards() {
+	return `
+	<div class="card">
+		<h2>批量生成兑换卡</h2>
+		<p class="desc">生成 <span class="mono">CCB-</span> 前缀卡密；用户在中转站控制台兑换后余额立即生效。</p>
+		<div class="toolbar" style="margin-top:14px">
+			<input id="cardCount" type="number" min="1" max="100" value="10" style="max-width:120px" placeholder="数量" />
+			<input id="cardCredits" type="number" step="0.01" min="0.01" value="20" style="max-width:140px" placeholder="单张面额" />
+			<button class="btn small primary" data-act="gen-cards" type="button">生成</button>
+		</div>
+		<div class="status" id="genStatus"></div>
+	</div>
+
+	<div class="card">
+		<div class="head">
+			<div>
+				<h2>兑换卡管理</h2>
+				<p class="desc">仅显示 CCB 前缀的卡密，不影响中转站自有兑换码。</p>
+			</div>
+			<div class="rowacts">
+				<button class="btn small" data-act="export-cards" type="button">导出 CSV</button>
+			</div>
+		</div>
+		<div class="toolbar" style="margin-top:14px">
+			<input id="cardSearch" type="text" placeholder="按卡密搜索" value="${esc(state.cards.search)}" />
+			<select id="cardStatus">
+				<option value="">全部状态</option>
+				<option value="unused" ${state.cards.status === 'unused' ? 'selected' : ''}>未使用</option>
+				<option value="used" ${state.cards.status === 'used' ? 'selected' : ''}>已使用</option>
+			</select>
+			<button class="btn small" data-act="load-cards" type="button">查询</button>
+		</div>
+		<div class="tblwrap">
+			<table class="tbl">
+				<thead><tr><th>ID</th><th>卡密</th><th>面额</th><th>状态</th><th>使用者</th><th>创建时间</th><th>操作</th></tr></thead>
+				<tbody>${cardRows()}</tbody>
+			</table>
+		</div>
+		${pager('cards')}
+	</div>`;
+}
+
+async function fetchCards() {
+	const s = state.cards;
+	const qs = new URLSearchParams({ page: s.page, pageSize: s.pageSize });
+	if (s.search) qs.set('search', s.search);
+	if (s.status) qs.set('status', s.status);
+	const r = await api('/api/admin/cards?' + qs);
+	if (r.error) return r.error;
+	Object.assign(state.cards, { items: r.items || [], total: r.total || 0, page: r.page || 1, pageSize: r.pageSize || 20 });
+	return null;
+}
+
+/** 只刷新数据 + 重渲染；生成卡密等场景需先调 fetchCards 再自行 renderPanel */
+async function loadCards() {
+	const err = await fetchCards();
+	if (err) { toast(err); return; }
+	renderPanel();
+}
+
+/** 在面板重建之后写入生成结果（否则会被 renderPanel 覆盖掉） */
+function showGenResult(count, credits, codes) {
+	const st = $('#genStatus');
+	if (!st) return;
+	st.className = 'status ok';
+	st.innerHTML = `✓ 已生成 ${count} 张（面额 ${money(credits)}）
+		<div class="keybox" id="genCards">${esc(codes)}</div>
+		<button class="btn small" data-act="copy-cards" type="button" style="margin-top:8px">复制全部卡密</button>`;
+}
+
+/* ===================== 模型监控 ===================== */
+
+const msFmt = (ms) => {
+	if (ms == null) return '—';
+	if (ms >= 1000) return (ms / 1000).toFixed(1) + ' s';
+	return Math.round(ms) + ' ms';
+};
+const relTime = (s) => {
+	if (!s) return '—';
+	const t = new Date(String(s).replace(' ', 'T') + (String(s).length === 19 ? 'Z' : '')).getTime();
+	if (!Number.isFinite(t)) return esc(String(s).slice(0, 16));
+	const diff = Date.now() - t;
+	if (diff < 60e3) return '刚刚';
+	if (diff < 3600e3) return Math.floor(diff / 60e3) + ' 分钟前';
+	if (diff < 86400e3) return Math.floor(diff / 3600e3) + ' 小时前';
+	return Math.floor(diff / 86400e3) + ' 天前';
+};
+
+function panelModels() {
+	const m = state.models;
+	if (!m) return '<div class="card"><div class="empty">加载中…</div></div>';
+	const t = m.totals, h = m.health;
+	const rangeBtn = (r, label) =>
+		`<button class="btn small ${m.range === r ? '' : 'ghost'}" data-act="models-range" data-range="${r}" type="button">${label}</button>`;
+	const healthTip = h
+		? `巡检时间 ${dt(h.checkedAt)} · 端到端探测 ${h.e2eOk ? '通过' : '失败'}${h.e2eDetail ? '（' + esc(h.e2eDetail) + '）' : ''}`
+		: '中转站尚未写入巡检快照';
+	const analyticsNote = m.analytics == null
+		? '<div class="empty">调用统计未启用：需配置 CF_ACCOUNT_ID / CF_ANALYTICS_TOKEN（与中转站相同值）</div>'
+		: m.analytics.error
+			? `<div class="empty">调用统计查询失败：${esc(m.analytics.error)}</div>`
+			: '';
+	return `
+	<div class="card">
+		<div class="head">
+			<div>
+				<h2>模型监控</h2>
+				<p class="desc">状态来自中转站每小时自动巡检（无支撑渠道=不可用，仅剩 1 条渠道=弱化）；调用次数 / 成功率 / 平均延迟为全站真实调用聚合。${esc(healthTip)}</p>
+			</div>
+			<div style="display:flex;gap:8px">
+				${rangeBtn('24h', '近 24 小时')}${rangeBtn('7d', '近 7 天')}
+				<button class="btn small ghost" data-act="reload-models" type="button">刷新</button>
+			</div>
+		</div>
+		<div class="stats" style="margin-top:16px">
+			<div class="stat"><div class="k">模型总数</div><div class="v">${num(t.models)}</div><div class="s">目录 ∪ 近 7 天实际调用</div></div>
+			<div class="stat ${t.dead ? 'bad' : 'good'}"><div class="k">不可用</div><div class="v">${num(t.dead)}</div><div class="s">无支撑渠道，调用大概率 503</div></div>
+			<div class="stat ${t.weak ? 'warn' : ''}"><div class="k">弱化</div><div class="v">${num(t.weak)}</div><div class="s">仅剩 1 条支撑渠道</div></div>
+			<div class="stat"><div class="k">调用次数（${m.range === '24h' ? '24 小时' : '7 天'}）</div><div class="v">${num(t.calls)}</div><div class="s">全站口径</div></div>
+		</div>
+		${analyticsNote}
+	</div>
+	<div class="card">
+		<h2>模型列表</h2>
+		<div class="tblwrap">
+			<table class="tbl">
+				<thead><tr><th>模型</th><th>状态</th><th>调用次数</th><th>成功率</th><th>平均延迟</th><th>花费</th><th>最后调用</th></tr></thead>
+				<tbody>${m.models.length ? m.models.map((r) => {
+					const badge = r.status === 'dead'
+						? '<span class="badge bad">不可用</span>'
+						: r.status === 'weak'
+							? '<span class="badge warn">弱化</span>'
+							: '<span class="badge ok">正常</span>';
+					const rate = r.successRate == null ? '—'
+						: `<span class="${r.successRate >= 95 ? '' : r.successRate >= 80 ? 'warn' : 'bad'}" style="${r.successRate >= 95 ? '' : r.successRate >= 80 ? 'color:var(--amber);font-weight:700' : 'color:var(--red);font-weight:700'}">${r.successRate}%</span>`;
+					return `<tr>
+						<td class="mono">${esc(r.id)}</td>
+						<td>${badge}</td>
+						<td class="num">${num(r.calls)}</td>
+						<td class="num">${rate}</td>
+						<td class="num">${msFmt(r.avgMs)}</td>
+						<td class="num">${money(r.cost)}</td>
+						<td class="dim" title="${esc(r.lastUsedAt || '')}">${relTime(r.lastUsedAt)}</td>
+					</tr>`;
+				}).join('') : '<tr><td colspan="7"><div class="empty">暂无模型数据</div></td></tr>'}</tbody>
+			</table>
+		</div>
+	</div>`;
+}
+
+/* ===================== 上游（只读） ===================== */
+
+function panelUpstream() {
+	const u = state.upstream;
+	if (!u) return '<div class="card"><div class="empty">加载中…</div></div>';
+	const health = Object.entries(u.keyHealth || {});
+	return `
+	<div class="card">
+		<div class="head">
+			<div>
+				<h2>上游渠道（只读）</h2>
+				<p class="desc">渠道与密钥池的增删改、调用日志请前往中转站后台操作——调用日志存于 Analytics Engine，本页读不到。</p>
+			</div>
+			<a class="btn small" href="${esc(u.jumpUrl)}" target="_blank" rel="noopener">前往中转站后台 ↗</a>
+		</div>
+		<div class="stats" style="margin-top:16px">
+			${health.length ? health.map(([provider, st]) => {
+				const avail = st.available || 0, cool = st.cooldown || 0, disabled = st.disabled || 0;
+				return `<div class="stat ${avail ? 'good' : 'bad'}"><div class="k">${esc(provider)} 密钥池</div><div class="v">${num(avail)}</div><div class="s">冷却 ${num(cool)} · 禁用 ${num(disabled)}</div></div>`;
+			}).join('') : '<div class="stat"><div class="k">密钥池</div><div class="v">—</div><div class="s">暂无数据</div></div>'}
+			<div class="stat"><div class="k">本站本月用量</div><div class="v">${money(u.monthly.totalCost)}</div><div class="s">全站 ${num(u.monthly.userCount)} 个付费用户</div></div>
+		</div>
+	</div>
+	<div class="card">
+		<h2>渠道列表</h2>
+		<div class="tblwrap">
+			<table class="tbl">
+				<thead><tr><th>ID</th><th>名称</th><th>供应商</th><th>协议</th><th>地址</th><th>优先级</th><th>状态</th></tr></thead>
+				<tbody>${u.channels.length ? u.channels.map((c) => `
+					<tr>
+						<td class="num">${c.id}</td>
+						<td>${esc(c.displayName)}</td>
+						<td class="dim">${esc(c.provider)}</td>
+						<td class="mono dim">${esc(c.apiFormat)}</td>
+						<td class="mono dim">${esc(c.baseUrl)}</td>
+						<td class="num">${c.priority}</td>
+						<td>${c.status === 'active' ? '<span class="badge ok">启用</span>' : '<span class="badge">' + esc(c.status) + '</span>'}</td>
+					</tr>`).join('') : '<tr><td colspan="7"><div class="empty">暂无渠道</div></td></tr>'}</tbody>
+			</table>
+		</div>
+	</div>`;
+}
+
+/* ===================== 渲染与事件 ===================== */
+
+function renderPanel() {
+	const map = {
+		overview: panelOverview,
+		users: panelUsers,
+		keys: panelKeys,
+		cards: panelCards,
+		models: panelModels,
+		upstream: panelUpstream,
+	};
+	$('#panel').innerHTML = (map[state.panel] || panelOverview)() + userDialog() + revealDialog();
+	document.querySelectorAll('#side button').forEach((b) => b.classList.toggle('on', b.dataset.panel === state.panel));
+}
+
+async function loadPanel() {
+	if (state.panel === 'overview') {
+		const r = await api('/api/admin/overview');
+		if (r.error) { toast(r.error); return; }
+		state.overview = r;
+		renderPanel();
+	} else if (state.panel === 'users') {
+		await loadUsers();
+	} else if (state.panel === 'keys') {
+		await loadKeys();
+	} else if (state.panel === 'cards') {
+		await loadCards();
+	} else if (state.panel === 'models') {
+		const r = await api('/api/admin/models?range=' + state.modelsRange);
+		if (r.error) { toast(r.error); return; }
+		state.models = r;
+		renderPanel();
+	} else if (state.panel === 'upstream') {
+		const r = await api('/api/admin/upstream');
+		if (r.error) { toast(r.error); return; }
+		state.upstream = r;
+		renderPanel();
+	}
+}
+
+async function switchPanel(name) {
+	state.panel = name;
+	state.dialog = null;
+	renderPanel();
+	await loadPanel();
+}
+
+/* ---------- 动作分派 ---------- */
+
+async function handleAction(act, el) {
+		const id = Number(el.dataset.id || 0);
+		if (act === 'reload-overview') { await loadPanel(); return; }
+		if (act === 'models-range') {
+			state.modelsRange = el.dataset.range === '24h' ? '24h' : '7d';
+			renderPanel();
+			await loadPanel();
+			return;
+		}
+		if (act === 'reload-models') { await loadPanel(); return; }
+	if (act === 'load-users' || act === 'load-keys' || act === 'load-cards') {
+		state.users.page = state.users.page; /* 保持页码 */
+		if (act === 'load-users') { state.users.search = $('#userSearch').value.trim(); state.users.banned = $('#userBanned').value; state.users.page = 1; await loadUsers(); }
+		if (act === 'load-keys') { state.keys.search = $('#keySearch').value.trim(); state.keys.status = $('#keyStatus').value; state.keys.page = 1; await loadKeys(); }
+		if (act === 'load-cards') { state.cards.search = $('#cardSearch').value.trim(); state.cards.status = $('#cardStatus').value; state.cards.page = 1; await loadCards(); }
+		return;
+	}
+	if (act === 'page') {
+		const scope = el.dataset.scope;
+		state[scope].page = Math.max(1, Number(el.dataset.page));
+		if (scope === 'users') await loadUsers();
+		else if (scope === 'keys') await loadKeys();
+		else await loadCards();
+		return;
+	}
+	if (act === 'close-dialog') { state.dialog = null; renderPanel(); return; }
+
+	if (act === 'user-detail') { await openUserDetail(id); return; }
+
+	if (act === 'adjust-credits') {
+		const amount = Number($('#adjAmount').value);
+		const reason = $('#adjReason').value.trim();
+		if (!amount) { toast('请输入金额'); return; }
+		if (!confirmDo(`确认对用户 #${id} 调整余额 ${amount > 0 ? '+' : ''}${amount}？`)) return;
+		const r = await api('/api/admin/users/credits', { method: 'POST', body: JSON.stringify({ userId: id, amount, reason }) });
+		if (r.error) { toast(r.error); return; }
+		toast('余额已更新为 ' + money(r.balance));
+		await openUserDetail(id);
+		return;
+	}
+
+	if (act === 'reset-password') {
+		const password = $('#newPass').value;
+		if (password.length < 6) { toast('密码至少 6 位'); return; }
+		if (!confirmDo(`确认重置用户 #${id} 的密码？该用户已登录的设备会立即失效。`)) return;
+		const r = await api('/api/admin/users/password', { method: 'POST', body: JSON.stringify({ userId: id, password }) });
+		if (r.error) { toast(r.error); return; }
+		toast('密码已重置');
+		await openUserDetail(id);
+		return;
+	}
+
+	if (act === 'set-admin') {
+		const want = el.dataset.v === '1';
+		if (!confirmDo(`确认${want ? '授予' : '撤销'}用户 #${id} 的管理员权限？`)) return;
+		const r = await api('/api/admin/users/admin', { method: 'POST', body: JSON.stringify({ userId: id, isAdmin: want }) });
+		if (r.error) { toast(r.error); return; }
+		toast(want ? '已设为管理员' : '已撤销管理员');
+		await openUserDetail(id);
+		return;
+	}
+
+	if (act === 'set-ban') {
+		const want = el.dataset.v === '1';
+		const reason = want ? ($('#banReason') ? $('#banReason').value.trim() : '') : '';
+		if (want && !confirmDo(`确认停用用户 #${id}？将同时吊销其全部平台密钥。`)) return;
+		if (!want && !confirmDo(`确认恢复用户 #${id}？密钥不会被自动恢复，用户需重新获取。`)) return;
+		const r = await api('/api/admin/users/ban', { method: 'POST', body: JSON.stringify({ userId: id, banned: want, reason }) });
+		if (r.error) { toast(r.error); return; }
+		toast(want ? '账号已停用' : '账号已恢复');
+		await openUserDetail(id);
+		return;
+	}
+
+	if (act === 'reveal-key') {
+		const reason = window.prompt('查看密钥明文会写入审计日志。请填写原因（可选）：', '') ;
+		if (reason === null) return;
+		const r = await api('/api/admin/keys/reveal', { method: 'POST', body: JSON.stringify({ id, reason }) });
+		if (r.error) { toast(r.error); return; }
+		state.dialog = { type: 'reveal', data: r.apiKey, id };
+		renderPanel();
+		return;
+	}
+
+	if (act === 'revoke-key') {
+		if (!confirmDo(`确认吊销密钥 #${id}？该密钥将立即失效（含缓存）。`)) return;
+		const r = await api('/api/admin/keys/revoke', { method: 'POST', body: JSON.stringify({ ids: [id] }) });
+		if (r.error) { toast(r.error); return; }
+		toast('已吊销 ' + r.revoked + ' 个密钥');
+		await loadKeys();
+		return;
+	}
+
+	if (act === 'gen-cards') {
+		const count = Number($('#cardCount').value);
+		const credits = Number($('#cardCredits').value);
+		const st = $('#genStatus');
+		st.className = 'status';
+		st.textContent = '';
+		if (!Number.isInteger(count) || count < 1 || count > 100) { st.className = 'status err'; st.textContent = '数量需为 1-100'; return; }
+		if (!(credits > 0)) { st.className = 'status err'; st.textContent = '面额需大于 0'; return; }
+		const r = await api('/api/admin/cards', { method: 'POST', body: JSON.stringify({ count, credits }) });
+		if (r.error) { st.className = 'status err'; st.textContent = r.error; return; }
+		const codes = r.cards.map((c) => c.code).join('\n');
+		await fetchCards();
+		renderPanel(); /* 重建面板会清掉 #genStatus，故结果必须在之后写入 */
+		showGenResult(r.cards.length, credits, codes);
+		return;
+	}
+
+	if (act === 'copy-cards') {
+		const box = $('#genCards');
+		if (box) navigator.clipboard.writeText(box.textContent).then(() => toast('已复制'), () => toast('复制失败，请手动选择'));
+		return;
+	}
+
+	if (act === 'copy-reveal') {
+		const box = $('#keyPlain');
+		if (box) navigator.clipboard.writeText(box.textContent).then(() => toast('已复制'), () => toast('复制失败，请手动选择'));
+		return;
+	}
+
+	if (act === 'del-card') {
+		if (!confirmDo(`确认删除未使用的兑换卡 ${el.dataset.code}？`)) return;
+		const r = await api('/api/admin/cards/' + id, { method: 'DELETE' });
+		if (r.error) { toast(r.error); return; }
+		toast('已删除');
+		await loadCards();
+		return;
+	}
+
+	if (act === 'export-cards') {
+		/* 走 fetch 才能带上 Authorization，拿到 blob 后本地触发下载 */
+		const qs = state.cards.status ? '?status=' + state.cards.status : '';
+		const res = await fetch('/api/admin/cards/export' + qs, {
+			headers: { Authorization: 'Bearer ' + state.token },
+		});
+		if (!res.ok) { toast('导出失败（HTTP ' + res.status + '）'); return; }
+		const blob = await res.blob();
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = 'ccb-cards-' + new Date().toISOString().slice(0, 10) + '.csv';
+		a.click();
+		URL.revokeObjectURL(a.href);
+		toast('已开始下载');
+		return;
+	}
+}
+
+/* ---------- 事件绑定 ---------- */
+
+function bindEvents() {
+	$('#side').addEventListener('click', (e) => {
+		const b = e.target.closest('button[data-panel]');
+		if (b) switchPanel(b.dataset.panel);
+	});
+
+	$('#panel').addEventListener('click', async (e) => {
+		/* 点遮罩关闭弹窗，点弹窗内部不关闭 */
+		const mask = e.target.closest('.mask');
+		if (mask && e.target === mask) { state.dialog = null; renderPanel(); return; }
+		const el = e.target.closest('[data-act]');
+		if (!el) return;
+		e.stopPropagation();
+		await handleAction(el.dataset.act, el);
+	});
+
+	$('#panel').addEventListener('keydown', (e) => {
+		if (e.key === 'Enter' && e.target.matches('#userSearch')) { $('#panel').querySelector('[data-act="load-users"]').click(); }
+		if (e.key === 'Enter' && e.target.matches('#keySearch')) { $('#panel').querySelector('[data-act="load-keys"]').click(); }
+		if (e.key === 'Enter' && e.target.matches('#cardSearch')) { $('#panel').querySelector('[data-act="load-cards"]').click(); }
+	});
+
+	$('#loginForm').addEventListener('submit', doLogin);
+	$('#logoutBtn').addEventListener('click', doLogout);
+	$('#deniedLogout').addEventListener('click', doLogout);
+}
+
+/* ---------- 登录 / 登出 ---------- */
+
+async function doLogin(e) {
+	e.preventDefault();
+	const username = $('#fUser').value.trim();
+	const password = $('#fPass').value;
+	if (!username || !password) { setLoginStatus('err', '请输入用户名与密码'); return; }
+
+	const btn = $('#loginBtn');
+	btn.disabled = true; btn.textContent = '正在登录…';
+	const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+	btn.disabled = false; btn.textContent = '登录';
+
+	if (r.error) { setLoginStatus('err', r.error); return; }
+	state.token = r.token;
+	localStorage.setItem('token', r.token);
+	$('#fPass').value = '';
+	setLoginStatus('', '');
+	await enterAdmin();
+}
+
+async function doLogout() {
+	try { await api('/api/auth/logout', { method: 'POST', body: '{}' }); } catch {}
+	localStorage.removeItem('token');
+	state.token = null; state.me = null; state.dialog = null;
+	show('login');
+	setLoginStatus('ok', '已退出登录');
+}
+
+/* ---------- 入口 ---------- */
+
+async function enterAdmin() {
+	const me = await api('/api/admin/me');
+	if (me.httpStatus === 401) {
+		localStorage.removeItem('token');
+		state.token = null;
+		show('login');
+		setLoginStatus('err', '登录已过期，请重新登录');
+		return;
+	}
+	if (me.error) {
+		state.me = null;
+		$('#deniedMsg').textContent = me.error || '该账号没有管理员权限。';
+		show('denied');
+		return;
+	}
+	state.me = me.user;
+	show('admin');
+	await switchPanel('overview');
+}
+
+async function init() {
+	bindEvents();
+	if (!state.token) { show('login'); return; }
+	await enterAdmin();
+}
+
+init();
+</script>
+</body>
+</html>

@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const rawfs = require('./rawfs');
 
 const HOME = os.homedir();
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
@@ -29,7 +30,7 @@ const APP_PATH_ROOTS = [
 ];
 
 /**
- * 支持的客户端清单（26 项，全部为**桌面客户端**）
+ * 支持的客户端清单（32 项，全部为**桌面客户端**）
  *
  * 产品定位：一键配置面向桌面客户端，不含 CLI 工具（Codex CLI 不配置——它属于终端工具，
  * 但同名产品的 Codex 桌面版（MSIX 包 OpenAI.Codex，开始菜单显示为 ChatGPT）在清单内；
@@ -76,14 +77,14 @@ const APP_PATH_ROOTS = [
  *     合并为单一客户端「TRAE CN」（见 trae-cn 条目），产品已下线，不再是独立清单项；
  *     老客户端若还装在机器上也只是遗留安装，配置走 TRAE CN 即可（模型存 Trae 账号，
  *     与客户端形态无关）。
- *   - Kiro：逐 bundle 取证确认没有任何 BYOK 通道——扩展未注册语言模型提供方，
+ *   - Kiro（IDE / 扩展）：逐 bundle 取证确认没有任何 BYOK 通道——扩展未注册语言模型提供方，
  *     不读 ANTHROPIC_BASE_URL 等环境变量，请求走私有协议 runtime.{region}.kiro.dev，
- *     普通 OpenAI/Anthropic 兼容中转无法对接。
- *   - Qoder 独立桌面 App（国际版，com.qoder.app.stable）：它的 BYOK（界面叫「个人模型」）
- *     只允许从内置 Qoder Runtime 目录里挑 Provider，且 Provider 必须「只有一个 api_key
- *     字段」；其 byok_model_profiles 表没有 endpoint_url / configuration_kind 字段
- *     （CN 版才有），无处存放自建地址，凭据还是 safeStorage(DPAPI) 密文。
- *   （CN 版同产品 com.qodercn.app.stable 有 settings.json 的 modelConfigs 通道，仍在清单内）
+ *     普通 OpenAI/Anthropic 兼容中转无法对接。注意这与 **KiroCrew 桌面端**（独立的
+ *     Electron 外壳 + 本机 Python 网关，走 codex harness 接入，见 kirocrew 条目）不是同一产品。
+ *   - Qoder 独立桌面 App（国际版）曾因「BYOK 只能从内置 Qoder Runtime 目录里挑 Provider、
+ *     byok_model_profiles 没有 endpoint_url / configuration_kind 字段」而下架；该结论自
+ *     0.6.9 起失效（表结构与 CN 版一致，且 worker 支持 settings.json 的 providers 通道），
+ *     2026-12-14 起重新列入清单（见 qoder-app-intl 条目）。
  */
 
 /**
@@ -94,15 +95,15 @@ const APP_PATH_ROOTS = [
  *   - Trae 国际版与 TRAE CN 的 exe 图标完全一致 → 共用 trae
  *   - WorkBuddy CN 与 WorkBuddy AI 的 icon.png 完全一致 → 共用 workbuddy
  *   - Qoder IDE 国际版本机未安装 → 与 Qoder CN IDE 共用 qoder（同一品牌标记）
- *   - TraeWork / QoderWork 国际版本机未安装 → 与各自 CN 版共用
- *   - Qoder CN 桌面版用 qoder-app（Qoder 独立 App 的图标，与 IDE 版区分开）
+ *   - QoderWork 国际版本机未安装 → 与 CN 版共用
+ *   - Qoder 桌面版（国际版 / CN 版）共用 qoder-app（Qoder 独立 App 的图标，与 IDE 版区分开）
  */
 const BRAND_ICONS = {
 	'trae-intl': 'trae',
 	'trae-cn': 'trae',
-	'traework-intl': 'traework',
 	'qoder-intl': 'qoder',
 	'qoder-cn': 'qoder',
+	'qoder-app-intl': 'qoder-app',
 	'qoder-app-cn': 'qoder-app',
 	'qoderwork-intl': 'qoderwork',
 	'qoderwork-cn': 'qoderwork',
@@ -124,10 +125,15 @@ const BRAND_ICONS = {
 	zcode: 'zcode',
 	cursor: 'cursor',
 	codex: 'codex',
+	jimeng: 'jimeng',
+	loomy: 'loomy',
+	perplexity: 'perplexity',
+	kirocrew: 'kirocrew',
+	devin: 'devin',
 };
 
 /**
- * Trae 系（Trae / TRAE CN / TraeWork 国际版，三端共用同一套模型模块 @byted-icube/ai-modules-chat）
+ * Trae 系（Trae / TRAE CN，两端共用同一套模型模块 @byted-icube/ai-modules-chat）
  * 的写入方式与其它客户端不同：**不能写本地文件，只能驱动客户端自己的「添加模型」界面**。
  * 逐条取证：
  *   1. 该模块内 `K = "AI.agent.model.model_list_map"`，`storeModelListMap()` 把模型列表
@@ -160,24 +166,17 @@ const CLIENTS = [
 		 * 单一中国版客户端，IDE 与 SOLO 两种工作模式内置其中；安装目录 / exe / userData /
 		 * ~/.trae-cn 与合并前的 TraeCode CN 完全一致，老用户的自定义路径无需重选。
 		 * 2026-10-10（appVersion 3.4.1 / tronBuildVersion 2.3.90452）实测：
-		 * 主窗口是 solo-lite.html（SOLO 形态），CDP 目标里另有一个常驻
-		 * floatingButton.html 浮窗且排第一位；模型选择器回用「旧代」
-		 * .core-model-select-* 前缀；traeui.js 已改为全目标池扫描 + 加载指示器
-		 * 判据适配（详见 traeui.js 头部与 waitForWorkbench 注释）。 */
+		 * 主窗口是 solo-lite.html（SOLO 形态），CDP 目标里另有一个常驻浮窗且排第一位；
+		 * 模型选择器回用「旧代」.core-model-select-* 前缀；traeui.js 已改为全目标池扫描
+		 * + 加载指示器判据适配（详见 traeui.js 头部与 waitForWorkbench 注释）。
+		 * 2026-12-12（3.4.33）复核：浮窗目标已从 floatingButton.html 改名 floatingChat.html，
+		 * 另新增 workbench.html 目标；选择器、占位符与 RPC 链路不变，模块管理器属性名
+		 * 随版本压缩，traeui.js 已改为按形状扫描（见其「RPC 直调」一节）。 */
 		id: 'trae-cn', name: 'TRAE CN', variant: '', vendor: '字节跳动', site: 'trae.cn',
 		glyph: 'T', accent: '#2563eb', mode: 'auto', writer: TRAE_WRITER, provider: 'openai',
 		appDirs: ['Trae CN'],
 		exeNames: ['Trae CN.exe', 'TRAE CN.exe'],
 		homeDir: '.trae-cn',
-	},
-	{
-		id: 'traework-intl', name: 'TraeWork', variant: '国际版', vendor: '字节跳动', site: 'trae.ai',
-		glyph: 'TW', accent: '#9333ea', mode: 'auto', writer: TRAE_WRITER, provider: 'openai',
-		/* 国际版本机未装过，目录名是按 CN 版（TRAE SOLO CN）去掉 CN 后缀推断的，
-		 * 故列多个候选；即使全猜错，下面的 findExeEverywhere 兜底仍能按 exe 名从
-		 * 注册表 App Paths / 开始菜单快捷方式 / 卸载表反查到真实安装路径。 */
-		appDirs: ['TRAE SOLO', 'TRAE SOLO GLOBAL', 'TraeWork', 'TRAE Work'],
-		exeNames: ['TRAE SOLO.exe', 'TRAE SOLO GLOBAL.exe', 'TraeWork.exe', 'TRAE Work.exe'],
 	},
 	{
 		id: 'qoder-intl', name: 'Qoder IDE', variant: '国际版', vendor: '阿里巴巴', site: 'qoder.com',
@@ -209,6 +208,24 @@ const CLIENTS = [
 		homeDir: '.qoder-cn',
 		/* ~/.qoder-cn 与 Qoder CN IDE 共用（IDE 亦写入该目录），仅凭它存在不足以判定桌面版
 		 * 已安装——只装 IDE 的用户会误判为已安装，点一键配置后在 worker runtime 桥接处失败 */
+		homeDirShared: true,
+	},
+	{
+		/* Qoder 独立桌面 App（国际版）：userData 为 %APPDATA%\com.qoder.app.stable，配置目录
+		 * ~/.qoder（asar 内 cliConfigDirectoryName:".qoder"）。2026-12-14 取证（0.6.9）：
+		 * 它与 CN 版（com.qodercn.app.stable）加载同一份 worker runtime bundle
+		 * （@qoder-ai/qoder-agent-sdk 与 qoder-cn-agent-sdk 只差字符串混淆密钥），
+		 * 同样支持 settings.json 顶层 providers.ccb 的原生自定义供应商通道，
+		 * 因此与 Qoder CN 桌面版共用写入器 qoderappcn（writers.js writeQoderAppCn）。
+		 * ~/.qoder 与 Qoder IDE 国际版（qoder-intl）共用，故标 homeDirShared：
+		 * 只装 IDE 的用户不得凭该目录判定桌面版已安装。
+		 * 不声明 desktopLauncher：官方启动器 shim 在 %LOCALAPPDATA%\Qoder\Qoder Launcher
+		 * （带 state.ini），安装目录内那份旁边没有 state.ini，直接用 Qoder.exe 启动。 */
+		id: 'qoder-app-intl', name: 'Qoder', variant: '国际版', vendor: '阿里巴巴', site: 'qoder.com',
+		glyph: 'Q', accent: '#ea580c', mode: 'auto', writer: 'qoderappcn', provider: 'openai',
+		appDirs: ['com.qoder.app.stable'],
+		exeNames: ['Qoder.exe', 'Qoder Launcher.exe'],
+		homeDir: '.qoder',
 		homeDirShared: true,
 	},
 	{
@@ -409,14 +426,133 @@ const CLIENTS = [
 		homeDir: '.codex',
 		appx: { name: 'OpenAI.Codex', subdir: 'app', exe: 'ChatGPT.exe' },
 	},
+	{
+		/* 即梦（Dreamina）桌面端：Electron 外壳 + 本机 Go agent（resources/agent/bundle）。
+		 * 模型走 agent 配置里声明的「官方可编辑本地模型清单」——<运行目录>/models.local.json
+		 * （默认 ~/.dreamina_agent；带 --user-data-dir 启动时是 <userData>/agent-home）。
+		 * 写入 kind:"openai" 且**不带 transport** 的条目后，agent 发出的就是标准
+		 * POST <base_url>/chat/completions + Authorization: Bearer（2026-12-14 离线 stub 实测，
+		 * 详见 jimengwriter.js 头部）。默认模型写死在安装目录的 roles/main.json
+		 * （"model": "proxy:default"，外壳每次启动都会改回绝对路径），没有可写通道，
+		 * 模型选择又按对话持久化，所以每个新对话仍要在模型选择器里选一次 CCB 模型
+		 * （写入器会带 warning）。客户端未登录时 agent 不启动，界面上也没有模型选择器。 */
+		id: 'jimeng', name: '即梦', variant: '桌面版', vendor: '字节跳动', site: 'jimeng.jianying.com',
+		glyph: '即', accent: '#111827', mode: 'auto', writer: 'jimeng', provider: 'openai',
+		appDirs: ['dreamina-desktop'],
+		exeNames: ['即梦 AI.exe'],
+		homeDir: '.dreamina_agent',
+		requireExe: true,
+	},
+	{
+		/* Loomy（讯飞）桌面端 2.0.2：Electron 外壳，userData 被覆盖为 ~/.loomy（不是
+		 * %APPDATA%，所以没有 appDirs），自定义模型完全走本地文件：
+		 * ~/.loomy/config.json 的 modelProviders + defaults.modelSelection /
+		 * lastChatModelSelection，以及 ~/.loomy/secrets/<credentialRef>.enc
+		 * （Electron safeStorage 密文，用 Loomy 自己 userData 的 os_crypt 密钥，
+		 * 详见 loomywriter.js 头部）。新对话取 lastChatModelSelection，已有对话保留
+		 * 各自选择（模型选择按对话存在 SQLite 里）。关窗口不退进程 → trayApp。 */
+		id: 'loomy', name: 'Loomy', variant: '桌面版', vendor: '讯飞', site: 'loomy.xunfei.cn',
+		glyph: 'L', accent: '#2563eb', mode: 'auto', writer: 'loomy', provider: 'openai',
+		exeNames: ['Loomy.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		homeDir: '.loomy',
+		requireExe: true,
+		trayApp: true,
+	},
+	{
+		/* Perplexity 桌面端：MSIX 应用包 PerplexityAI.PerplexityApp（Electron 外壳 + 本机
+		 * Rust appserver.exe，detached 启动，外壳退出后仍可能存活）。自定义模型走官方
+		 * 「Custom inference endpoint」通道：设置 → Advanced 里的 Base URL / API key /
+		 * Model / Vision，由 appserver 落在 ~/.perplexity/profiles/<profile>/
+		 * runtime-app-settings.json（详见 perplexitywriter.js 头部）。
+		 * 该端点只在 Local mode 下生效，是否可用由客户端按订阅与本机 GPU 显存自行判定。 */
+		id: 'perplexity', name: 'Perplexity', variant: '桌面版', vendor: 'Perplexity AI', site: 'perplexity.ai',
+		glyph: 'P', accent: '#20808d', mode: 'auto', writer: 'perplexity', provider: 'openai',
+		exeNames: ['Perplexity.exe'],
+		homeDir: '.perplexity',
+		appx: { name: 'PerplexityAI.PerplexityApp', subdir: 'app', exe: 'Perplexity.exe' },
+	},
+	{
+		/* KiroCrew 桌面端：Electron 外壳（C:\Program Files\KiroCrew\KiroCrew.exe）+ 本机 Python
+		 * 网关（resources/backend-dist/kirocrew-backend，配置 ~/.kiro/crew/config.json，
+		 * 网关退出时会回写这份文件）。**没有**自定义模型 / 自定义端点通道：自带的 KAS 引擎
+		 * 走 Kiro 官方服务且必须登录 Kiro 账号，协议也不是 OpenAI 兼容；它自己的 provider
+		 * 密钥只能进 ~/.kiro/crew/.vault（明文写进 config.json 会被配置校验拒绝）。
+		 * 唯一可用的官方通道是内置的 codex harness（agent.acp_backend = "codex"）：网关拉起
+		 * codex-acp 适配器 + codex CLI，供应商与密钥完全由 ~/.codex/config.toml 决定，
+		 * KiroCrew 只按会话下发模型 id（详见 kirocrewwriter.js 头部）。
+		 * 前置条件：用户已自行安装 @agentclientprotocol/codex-acp。
+		 * 关窗口只是收进托盘（closeAction = background），网关进程可能继续存活 → trayApp，
+		 * 写入器自己还会结束残留网关。 */
+		id: 'kirocrew', name: 'KiroCrew', variant: '桌面版', vendor: 'Kiro', site: 'kiro.dev',
+		glyph: 'KC', accent: '#8e48ff', mode: 'auto', writer: 'kirocrew', provider: 'openai',
+		exeNames: ['KiroCrew.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		homeDir: path.join('.kiro', 'crew'),
+		requireExe: true,
+		trayApp: true,
+	},
+	{
+		/* Devin 桌面端：Windsurf / Codeium 分支（VS Code 内核）+ 自带的 devin.exe CLI。
+		 * **没有**自定义模型 / 自定义端点通道：模型全部来自 Devin 服务端下发的目录，CLI 配置
+		 * %APPDATA%\devin\config.json 里只有 agent.model / pinned_models / proxy / sandbox，
+		 * 没有 base_url 与 key；打包进去的 devin.exe 也不认 OpenAI 兼容后端（实测
+		 * ACP_BACKEND=openai 直接报 Unknown backend type，其余环境变量都要先登录 Devin 账号）。
+		 * 唯一可用的官方通道是它内置的 **ACP 客户端子系统**：本地注册表（用户数据目录下的
+		 * acp/registry.json）里登记的 agent 由 Devin 用 cross-spawn 拉起，供应商与密钥完全由
+		 * agent 自己的配置决定（详见 devinwriter.js 头部）。
+		 * exeNames 里多带一个 devin-desktop.exe：它只存在于注册表 App Paths（指向 Devin.exe），
+		 * 装在自定义盘符时靠它才探测得到；exeRequiredSibling 用来排除同名的内置 CLI devin.exe。
+		 * 前置条件：用户已自行安装 @agentclientprotocol/codex-acp（没装时 Devin 会用 npx 现拉）。 */
+		id: 'devin', name: 'Devin', variant: '桌面版', vendor: 'Cognition', site: 'devin.ai',
+		glyph: 'DV', accent: '#4f46e5', mode: 'auto', writer: 'devin', provider: 'openai',
+		appDirs: ['Devin'],
+		exeNames: ['Devin.exe', 'devin-desktop.exe'],
+		exeRequiredSibling: path.join('resources', 'app', 'product.json'),
+		requireExe: true,
+	},
+	{
+		/* DeepSeek Harness 官方桌面版（NSIS 安装到 %LOCALAPPDATA%\Programs\DeepSeek Harness，
+		 * 签名：杭州深度求索人工智能）。Electron 外壳 + 自带 dsh 运行时，配置全部在 harness
+		 * 数据根 $DSH_HOME（默认 ~/.dsh）下：profile patch 与凭据存储（详见 dshwriter.js 头部）。
+		 * 关窗口只是收进托盘 → trayApp；配置只在启动时组合一次，写入前必须完全退出。 */
+		id: 'dsh', name: 'DeepSeek Harness', variant: '桌面版', vendor: 'DeepSeek', site: 'deepseek.com',
+		glyph: 'DS', accent: '#4d6bfe', mode: 'auto', writer: 'dsh', provider: 'openai',
+		appDirs: ['DeepSeek Harness'],
+		exeNames: ['DeepSeek Harness.exe'],
+		exeRequiredSibling: path.join('resources', 'app.asar'),
+		homeDir: '.dsh',
+		requireExe: true,
+		trayApp: true,
+	},
 ];
 
 function exists(p) {
-	try { return fs.existsSync(p); } catch { return false; }
+	try { return rawfs.existsSync(p); } catch { return false; }
 }
 
 function isDir(p) {
-	try { return fs.statSync(p).isDirectory(); } catch { return false; }
+	try { return rawfs.statSync(p).isDirectory(); } catch { return false; }
+}
+
+function iniValue(text, key) {
+	const m = String(text).match(new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'mi'));
+	return m ? m[1].trim() : '';
+}
+
+/* 官方启动器把真实版本装在 <installDir>/.qoder-versions/<版本>/ 下，启动器自己目录的
+ * state.ini 记录 installDir + appExecutable。exePath 只指向启动器时，版本与
+ * app-update.yml 都读不到；安装根下的 Qoder.exe 又可能只是首装残留
+ * （本机 F:\Qoder 根是 0.1.3，实际运行的是 .qoder-versions\0.6.2）。 */
+function launcherStateExe(dir) {
+	let buf;
+	try { buf = fs.readFileSync(path.join(dir, 'state.ini')); } catch { return null; }
+	const text = buf.includes(0) ? buf.toString('utf16le') : buf.toString('utf8');
+	const installDir = iniValue(text, 'installDir');
+	const appExecutable = iniValue(text, 'appExecutable');
+	if (!installDir || !appExecutable) return null;
+	const exe = path.join(installDir, appExecutable);
+	return exists(exe) ? exe : null;
 }
 
 function exeAccept(c) {
@@ -939,11 +1075,17 @@ function detectOne(c, customPaths) {
 				? path.dirname(path.dirname(dir))
 				: dir;
 			const launcher = path.join(installRoot, c.desktopLauncher);
-			if (!exists(launcher)) continue;
-			const appExe = path.join(installRoot, 'Qoder.exe');
-			if (exists(appExe)) result.details.versionedExePath = appExe;
-			result.details.exePath = launcher;
-			result.evidence.push(`官方启动器：${launcher}`);
+			const stateExe = launcherStateExe(dir) || launcherStateExe(path.join(installRoot, 'resources', 'launcher'));
+			if (!stateExe && !exists(launcher)) continue;
+			const appExe = stateExe || path.join(installRoot, 'Qoder.exe');
+			if (exists(appExe)) {
+				result.details.versionedExePath = appExe;
+				result.evidence.push(`版本程序：${appExe}`);
+			}
+			if (exists(launcher)) {
+				result.details.exePath = launcher;
+				result.evidence.push(`官方启动器：${launcher}`);
+			}
 			break;
 		}
 	}
